@@ -1,96 +1,85 @@
-# DeepSeek Harness
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="https://github.com/RNK123/deepseek-harness-linux/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/RNK123/deepseek-harness-linux?include_prereleases&label=release"></a>
+  <a href="https://github.com/RNK123/deepseek-harness-linux/actions/workflows/sync-upstream.yml"><img alt="Upstream sync" src="https://github.com/RNK123/deepseek-harness-linux/actions/workflows/sync-upstream.yml/badge.svg"></a>
+  <a href="#平台支持"><img alt="Platform: Linux x64 + arm64" src="https://img.shields.io/badge/platform-linux%20x64%20%2B%20arm64-lightgrey.svg"></a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/app-screenshot.png" alt="DeepSeek Harness desktop running on Linux" width="90%">
+</p>
+
+# DeepSeek Harness for Linux
 
 [English](README.md) | 中文
 
-DeepSeek Harness（`dsh`）是由 [DeepSeek AI](https://deepseek.com) 开发的开源 agent harness（智能体框架）。
+官方 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 桌面应用的社区 Linux 打包仓库。这是一个独立的下游打包分支，并非 DeepSeek 官方项目。
 
-它构建于**一切皆插件**的架构之上，由 [Cordis](https://github.com/cordiverse/cordis) 驱动，其设计参见论文 [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512)。
+本仓库在上游 `linux-x64` Electron 支持的基础上，统一构建并发布 **x64 与 arm64** 的 **AppImage**、**`.deb`**、**`.rpm`** 和 **`.tar.gz`** 安装包，同时提供 Arch `PKGBUILD`、`SHA256SUMS.txt`、一键安装脚本以及基于 GitHub Releases 的 AppImage 自动更新。
 
-文档：[https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
+## 安装
 
-## 开发者预览
-
-DeepSeek Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未来将出现破坏兼容性的变更。**
-
-运行本项目前，请阅读[安全说明](SAFETY.zh.md)。
-
-<a id="run"></a>
-
-## 运行
-
-### 通过 `npm` 运行
-
-安装 `Node.js`，然后运行：
+一键安装（安装至 `~/.local`）：
 
 ```sh
-npx @deepseek-ai/dsh web
+curl -fsSL https://github.com/RNK123/deepseek-harness-linux/releases/latest/download/install-linux.sh | bash
 ```
 
-该命令默认会在 `http://127.0.0.1:3080` 启动 Web UI，本机启动时还会用默认浏览器打开页面。通过 SSH 启动时只打印宿主机 URL，因为本地转发地址由 SSH 客户端或编辑器持有。传入 `--no-open` 可仅运行服务器而不打开浏览器。详见 [Web UI 指南](docs/user/guide/index.zh.md)。
+安装后可直接运行 `deepseek-harness`，或从应用菜单启动 **DeepSeek Harness**。
 
-<a id="run-from-source"></a>
+也可从 [Releases](https://github.com/RNK123/deepseek-harness-linux/releases) 手动下载安装：
 
-### 从源码运行
+| 格式 | 安装方式 |
+|---|---|
+| AppImage | `chmod +x deepseek-harness-*.AppImage && ./deepseek-harness-*.AppImage` |
+| Debian / Ubuntu | `sudo apt install ./deepseek-harness-*.deb` |
+| Fedora / RHEL | `sudo dnf install ./deepseek-harness-*.rpm` |
+| Arch Linux | `cd packaging/arch && makepkg -si` |
+| 便携压缩包 | `tar -xzf deepseek-harness-*.tar.gz && ./deepseek-harness-*/deepseek-harness` |
 
-如需从仓库源码运行：
+每个版本均附带 `SHA256SUMS.txt`，可使用 `sha256sum -c SHA256SUMS.txt --ignore-missing` 校验。
+
+## 更新
+
+x64 和 arm64 的 AppImage 均通过 GitHub Release 附带的更新元数据（`stable-linux.yml` / `stable-linux-arm64.yml`）在应用内自动检查更新。
+
+也可在终端使用 `dsh-update` 执行下载、校验与替换：
 
 ```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
-pnpm install
+dsh-update --check   # 检查是否有新版本
+dsh-update           # 下载、校验 SHA256SUMS 并更新已安装的 AppImage
+dsh-update --force   # 强制重新安装当前版本
+```
+
+`.deb`、`.rpm` 和 `.tar.gz` 用户请直接安装新版本包进行更新。
+
+## 平台支持
+
+| 平台 | 构建产物 | 自动更新 |
+|---|---|---|
+| Linux x64 | AppImage、`.deb`、`.rpm`、`.tar.gz`、Arch `PKGBUILD` | AppImage（`stable-linux.yml`） |
+| Linux arm64 | AppImage、`.deb`、`.rpm`、`.tar.gz`、Arch `PKGBUILD` | AppImage（`stable-linux-arm64.yml`） |
+
+**环境要求：** glibc 2.28+ 的 x64 或 arm64 Linux 系统及约 450 MB 磁盘空间。AppImage 使用静态运行时（`appimage` 工具集 `1.0.3`），无需安装 `libfuse2`；在无 FUSE 的容器环境中可使用 `--appimage-extract-and-run` 运行。
+
+## 从源码构建
+
+环境要求：Linux（x64 或 arm64）、Node 24.22+（或 26.13+）、pnpm 11、git（构建 `.rpm` 需安装 `rpm`）。
+
+```sh
+git clone https://github.com/RNK123/deepseek-harness-linux
+cd deepseek-harness-linux
+pnpm install --frozen-lockfile
 pnpm run build
-pnpm dsh web
+DSH_DESKTOP_LINUX_TARGETS=AppImage,deb,tar.gz,rpm pnpm run package:desktop:linux:x64:local
 ```
 
-`pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，不会重新构建。
+在 arm64 Linux 主机上将 `x64` 替换为 `arm64`。产物输出至 `apps/desktop/.desktop-build/targets/linux-<arch>/unsigned-artifacts/`。
 
-## 社区与支持
+## 同步上游与维护
 
-- 通过 [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions) 提交反馈或 bug 报告。
-- 为你的插件仓库添加 [`dsh-plugin`](https://github.com/topics/dsh-plugin) 话题，便于被发现。
-- 欢迎加入 DeepSeek Harness 企微群！扫描下方二维码填写入群问卷，小助手会定期发送入群邀请。
-
-<table>
-  <thead>
-    <tr>
-      <th align="center">入群问卷</th>
-      <th align="center">微信公众号</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><a href="https://trtgsjkv6r.feishu.cn/share/base/form/shrcnIt5twSVdLGD52KJBckGCgg"><img src="https://cdn.deepseek.com/harness/readme/community-wecom-survey.png" alt="DeepSeek Harness 入群问卷二维码" width="180" height="180"></a></td>
-      <td align="center"><img src="https://cdn.deepseek.com/harness/readme/community-wechat-official-account.png" alt="DeepSeek Harness 团队微信公众号二维码" width="180" height="180"></td>
-    </tr>
-  </tbody>
-</table>
-
-## 参与贡献
-
-参见 [CONTRIBUTING.md](CONTRIBUTING.zh.md)。
-
-## 开发
-
-请先阅读[开发指南](docs/development.zh.md)与[架构文档](docs/architecture.zh.md)。
-
-`pnpm run dev:web` 会在一个终端里完成构建、启动，并在源码修改时重建 client bundle；`make help` 列出 Web 与 Desktop 对应的 Make target。完整表格见开发指南的「应用命令」一节。
-
-面向 agent：请遵循 [AGENTS.md](AGENTS.md)。
-
-## 引用
-
-```bibtex
-@misc{deepseek-harness2026,
-  title={DeepSeek Harness: Everything is a Plugin},
-  author={DeepSeek-AI},
-  year={2026},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
-}
-```
+`.github/workflows/sync-upstream.yml` 每小时检查 `deepseek-ai/deepseek-harness` 的最新 `dsh-v*` 标签，自动将 Linux 打包提交变基到最新版本、执行 `pnpm run typecheck` 和 `pnpm run test:linux`，并触发 `.github/workflows/linux-desktop.yml` 发布 x64 与 arm64 产物。详情见 [docs/MAINTAINING.md](docs/MAINTAINING.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证
 
-[MIT](LICENSE)
-
-第三方依赖及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+MIT，与上游保持一致。
