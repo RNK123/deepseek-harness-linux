@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh the Arch PKGBUILD version and SHA-256 hashes from a published release."""
+"""Refresh the CachyOS / Arch PKGBUILD version and SHA-256 hashes from a published release."""
 
 import hashlib
 import re
@@ -15,12 +15,11 @@ def replace_once(text: str, pattern: str, replacement: str, label: str) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: refresh-arch-hashes.py <version> <x64-sha256> <arm64-sha256>")
-    version, x64, arm64 = sys.argv[1:4]
-    for label, digest in (("x64", x64), ("arm64", arm64)):
-        if not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise SystemExit(f"refresh-arch-hashes: invalid {label} sha256: {digest!r}")
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: refresh-arch-hashes.py <version> <x64-sha256>")
+    version, x64 = sys.argv[1:3]
+    if not re.fullmatch(r"[0-9a-f]{64}", x64):
+        raise SystemExit(f"refresh-arch-hashes: invalid x64 sha256: {x64!r}")
 
     pkgver = re.sub(r"-(alpha|beta|rc)\.", r"\1", version).replace("-", "")
     icon_hash = hashlib.sha256(Path("apps/desktop/resources/icon.png").read_bytes()).hexdigest()
@@ -32,21 +31,9 @@ def main() -> None:
     text = replace_once(text, r"^pkgver=.*$", f"pkgver={pkgver}", "pkgver")
     text = replace_once(
         text,
-        r"^(sha256sums=\(')(?:[0-9a-f]{64}|SKIP)('\))$",
-        rf"\g<1>{icon_hash}\g<2>",
+        r"^sha256sums=\(\n  '(?:[0-9a-f]{64}|SKIP)'\n  '(?:[0-9a-f]{64}|SKIP)'\n\)$",
+        f"sha256sums=(\n  '{icon_hash}'\n  '{x64}'\n)",
         "sha256sums",
-    )
-    text = replace_once(
-        text,
-        r"^(sha256sums_x86_64=\(')(?:[0-9a-f]{64}|SKIP)('\))$",
-        rf"\g<1>{x64}\g<2>",
-        "sha256sums_x86_64",
-    )
-    text = replace_once(
-        text,
-        r"^(sha256sums_aarch64=\(')(?:[0-9a-f]{64}|SKIP)('\))$",
-        rf"\g<1>{arm64}\g<2>",
-        "sha256sums_aarch64",
     )
     path.write_text(text, encoding="utf-8")
 

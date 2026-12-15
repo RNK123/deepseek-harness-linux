@@ -78,7 +78,7 @@ export function createElectronBuilderConfig(
   let dshDestination
   let windowsCode = []
   const receiverBase = `lib/native/${resolvedPlatform}-${resolvedArch}/frame-forwarding`
-  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', `**/@deepseek-ai/node-addon-system-linux-${resolvedArch}/bin/landlock-run`, '**/@vscode/ripgrep-*/bin/rg',
+  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run', '**/@vscode/ripgrep-*/bin/rg',
     `**/node_modules/@deepseek-ai/libreoffice-kit-${resolvedPlatform}-${resolvedArch}/**/*`,
     // LaunchServices opens the Computer Use helper as an application, so every file of its bundles stays on disk.
     // Both architectures ship: they form one notarized payload whose manifest staging verifies as a whole.
@@ -109,15 +109,6 @@ export function createElectronBuilderConfig(
     installWindowsNsisBootstrapSigner({ sign: windowsSigner })
   }
   const update = unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)
-  const allowedLinuxTargets = new Set(['AppImage', 'deb', 'rpm', 'tar.gz'])
-  const linuxTargets = env.DSH_DESKTOP_LINUX_TARGETS?.trim()
-    ? env.DSH_DESKTOP_LINUX_TARGETS.split(',').map(entry => entry.trim()).filter(Boolean)
-    : ['AppImage']
-  for (const targetFormat of linuxTargets) {
-    if (!allowedLinuxTargets.has(targetFormat)) {
-      throw new Error(`desktop package: unsupported Linux target format ${JSON.stringify(targetFormat)}`)
-    }
-  }
   const linuxFeedUrl = resolvedPlatform === 'linux' && update === undefined
     ? env.DSH_DESKTOP_LINUX_FEED_URL?.trim() || undefined
     : undefined
@@ -278,15 +269,6 @@ export function createElectronBuilderConfig(
     },
     // The static AppImage runtime avoids libfuse2. Recheck first launch as a regular user after upgrades.
     ...(resolvedPlatform === 'linux' ? { toolsets: { appimage: '1.0.3' } } : {}),
-    rpm: {
-      packageName: 'deepseek-harness',
-      depends: ['gtk3', 'libnotify', 'nss', 'libXScrnSaver', '(libXtst or libXtst6)', 'xdg-utils',
-        'at-spi2-core', '(libuuid or libuuid1)', 'alsa-lib'],
-    },
-    deb: {
-      depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils',
-        'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libasound2t64 | libasound2'],
-    },
     linux: {
       executableName: 'deepseek-harness',
       executableArgs: [],
@@ -294,7 +276,7 @@ export function createElectronBuilderConfig(
       category: 'Development',
       maintainer: 'RNK123 <108535673+RNK123@users.noreply.github.com>',
       synopsis: 'DeepSeek Harness desktop client',
-      target: linuxTargets,
+      target: ['AppImage'],
     },
     nsis: {
       uninstallDisplayName: '${productName}',

@@ -1,6 +1,6 @@
 # Maintaining this fork
 
-This repository is a downstream Linux packaging fork of
+This repository is a downstream CachyOS and AppImage (`x86_64`) packaging fork of
 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness).
 
 ## Upstream sync
@@ -13,7 +13,7 @@ This repository is a downstream Linux packaging fork of
    `0.3.0-rc.2`).
 2. Compares it with `apps/desktop/package.json`.
 3. Finds the current base tag via `git describe --tags --abbrev=0 --match 'dsh-v*' master`
-   and rebases all Linux commits on top of the new upstream tag.
+   and rebases all fork commits on top of the new upstream tag.
 4. Verifies the rebased tree with `pnpm install --frozen-lockfile`,
    `pnpm run typecheck`, and `pnpm run test:linux`.
 5. Force-pushes `master`, moves `v<version>` to the new `HEAD`, and starts
@@ -21,9 +21,9 @@ This repository is a downstream Linux packaging fork of
 
 ### Resolving a blocked sync
 
-If an upstream change conflicts with the Linux commits:
+If an upstream change conflicts with the fork commits:
 
-1. Fetch upstream tags and rebase the Linux commits locally onto the new tag
+1. Fetch upstream tags and rebase the fork commits locally onto the new tag
    `<tag>` (e.g. `dsh-v0.3.0`).
 2. Verify `pnpm run typecheck` and `pnpm run test:linux`.
 3. Push the resolved branch to `sync/resolved-<tag>` and re-run `sync-upstream.yml`
@@ -43,13 +43,11 @@ If an upstream change conflicts with the Linux commits:
 
 `.github/workflows/linux-desktop.yml` triggers on `v*` tags and `workflow_dispatch`:
 
-1. Builds `linux-x64` (`ubuntu-24.04`) and `linux-arm64` (`ubuntu-24.04-arm`) in
-   parallel with `DSH_DESKTOP_LINUX_TARGETS=AppImage,deb,tar.gz,rpm` and
+1. Builds `linux-x64` AppImage on `ubuntu-24.04` with
    `DSH_DESKTOP_LINUX_FEED_URL=https://github.com/<repo>/releases/latest/download`.
-2. Runs `pnpm run test:linux` and boots each built AppImage under `xvfb-run`
+2. Runs `pnpm run test:linux` and boots the built AppImage under `xvfb-run`
    until `dsh web: http` is logged.
-3. Publishes a single unified `v<version>` GitHub Release containing both x64
-   and arm64 artifacts, `stable-linux.yml`, `stable-linux-arm64.yml`,
-   `SHA256SUMS.txt`, and `scripts/install-linux.sh`.
-4. Refreshes `packaging/arch/PKGBUILD` version and SHA-256 hashes on `master`
+3. Publishes a `v<version>` GitHub Release containing the `x86_64` AppImage,
+   `stable-linux.yml`, and `SHA256SUMS.txt`.
+4. Refreshes `packaging/arch/PKGBUILD` version and SHA-256 hash on `master`
    when the released commit matches `origin/master`.

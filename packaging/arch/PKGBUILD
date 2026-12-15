@@ -1,13 +1,13 @@
 # Maintainer: RNK123 <108535673+RNK123@users.noreply.github.com>
-# Build with: makepkg -si
+# CachyOS / Arch Linux PKGBUILD — build with: makepkg -si
 # Update: refreshed automatically on release, or bump pkgver/_version and run `updpkgsums`.
 pkgname=deepseek-harness-bin
 pkgver=0.3.0rc2
 pkgrel=1
 _version=0.3.0-rc.2
 _tag=v${_version}
-pkgdesc="DeepSeek Harness desktop app packaged as an AppImage"
-arch=('x86_64' 'aarch64')
+pkgdesc="DeepSeek Harness desktop app for CachyOS (AppImage)"
+arch=('x86_64')
 url="https://github.com/RNK123/deepseek-harness-linux"
 license=('MIT')
 depends=('alsa-lib' 'gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret' 'mesa' 'libappindicator')
@@ -15,20 +15,17 @@ provides=('deepseek-harness')
 conflicts=('deepseek-harness')
 options=(!strip)
 
-source=("deepseek-harness.png::https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/apps/desktop/resources/icon.png")
-source_x86_64=("deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage::https://github.com/RNK123/deepseek-harness-linux/releases/download/${_tag}/deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage")
-source_aarch64=("deepseek-harness-${_version}-linux-arm64-unsigned.AppImage::https://github.com/RNK123/deepseek-harness-linux/releases/download/${_tag}/deepseek-harness-${_version}-linux-arm64-unsigned.AppImage")
-sha256sums=('982c2859568d83d2576110a527c545f04641f4008bdb2cfeb6758f333c0fb07a')
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+source=(
+  "deepseek-harness.png::https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/apps/desktop/resources/icon.png"
+  "deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage::https://github.com/RNK123/deepseek-harness-linux/releases/download/${_tag}/deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage"
+)
+sha256sums=(
+  '982c2859568d83d2576110a527c545f04641f4008bdb2cfeb6758f333c0fb07a'
+  'SKIP'
+)
 
 package() {
-  local appimage
-  case "$CARCH" in
-    x86_64) appimage="deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage" ;;
-    aarch64) appimage="deepseek-harness-${_version}-linux-arm64-unsigned.AppImage" ;;
-    *) error "unsupported architecture: $CARCH" ;;
-  esac
+  local appimage="deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage"
 
   install -Dm755 "$srcdir/$appimage" "$pkgdir/opt/deepseek-harness/deepseek-harness.AppImage"
   install -d "$pkgdir/usr/bin"
