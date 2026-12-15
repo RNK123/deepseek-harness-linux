@@ -1,0 +1,181 @@
+name: Linux desktop release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            feed: stable-linux.yml
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            feed: stable-linux-arm64.yml
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: pnpm/action-setup@v5.0.0
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Linux packaging tests
+        run: pnpm run test:linux
+
+      - name: Install packaging and smoke-test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm xvfb
+
+      - name: Package Linux ${{ matrix.arch }} artifacts
+        env:
+          DSH_DESKTOP_UNSIGNED: '1'
+          DSH_DESKTOP_TARGET_PLATFORM: linux
+          DSH_DESKTOP_TARGET_ARCH: ${{ matrix.arch }}
+          DSH_DESKTOP_APP_ID: com.deepseek.harness
+          DSH_DESKTOP_UPDATE_CHANNEL: stable
+          DSH_DESKTOP_LINUX_TARGETS: AppImage,deb,tar.gz,rpm
+          DSH_DESKTOP_LINUX_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download
+        run: pnpm run package:desktop:linux:${{ matrix.arch }}:local
+
+      - name: Smoke-test the AppImage
+        working-directory: apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts
+        run: |
+          appimage="$(ls *.AppImage | head -1)"
+          chmod +x "$appimage"
+          timeout 150 xvfb-run -a env DSH_HOME=/tmp/dsh-smoke-home "./$appimage" \
+            --appimage-extract-and-run --no-sandbox --user-data-dir=/tmp/dsh-smoke-userdata \
+            > /tmp/appimage.log 2>&1 &
+          pid=$!
+          ready=0
+          for _ in $(seq 1 60); do
+            if grep -q "dsh web: http" /tmp/appimage.log; then ready=1; break; fi
+            sleep 2
+          done
+          kill "$pid" 2>/dev/null || true
+          pkill -f "dsh-smoke-userdata" 2>/dev/null || true
+          pkill -f "appimage-extract-and-run" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          if [ "$ready" != "1" ]; then
+            cat /tmp/appimage.log
+            exit 1
+          fi
+          echo "AppImage (${{ matrix.arch }}) started and served the host"
+
+      - name: Ensure update feed YAML
+        working-directory: apps/desktop
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          artifacts=".desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts"
+          feed="$artifacts/${{ matrix.feed }}"
+          if [ ! -f "$feed" ]; then
+            appimage="$(basename "$(ls "$artifacts"/*.AppImage | head -1)")"
+            sha512="$(openssl dgst -sha512 -binary "$artifacts/$appimage" | base64 -w0)"
+            size="$(stat -c %s "$artifacts/$appimage")"
+            printf 'version: %s\nfiles:\n  - url: %s\n    sha512: %s\n    size: %s\npath: %s\nsha512: %s\nreleaseDate: %s\n' \
+              "$version" "$appimage" "$sha512" "$size" "$appimage" "$sha512" \
+              "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$feed"
+          fi
+          cat "$feed"
+
+      - name: Upload ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.AppImage
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.deb
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.rpm
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.tar.gz
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/${{ matrix.feed }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate checksums and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./apps/desktop/package.json').version")"
+          tag="v$version"
+          cd release-artifacts
+          sha256sum *.AppImage *.deb *.rpm *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+
+          sed -e "s|__VERSION__|$version|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+            docs/RELEASE_NOTES.md > /tmp/release-notes.md
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+
+          gh release create "$tag" \
+            release-artifacts/*.AppImage \
+            release-artifacts/*.deb \
+            release-artifacts/*.rpm \
+            release-artifacts/*.tar.gz \
+            release-artifacts/stable-linux.yml \
+            release-artifacts/stable-linux-arm64.yml \
+            release-artifacts/SHA256SUMS.txt \
+            scripts/install-linux.sh \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --latest \
+            --title "DeepSeek Harness $version" \
+            --notes-file /tmp/release-notes.md
+
+      - name: Refresh Arch PKGBUILD hashes
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./apps/desktop/package.json').version")"
+          git fetch origin master
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/master)" ]; then
+            echo "Release commit is not origin/master; skipping PKGBUILD update"
+            exit 0
+          fi
+          git checkout -B master origin/master
+          x64="$(awk '/linux-x86_64-unsigned\.AppImage$/{print $1; exit}' release-artifacts/SHA256SUMS.txt)"
+          arm64="$(awk '/linux-arm64-unsigned\.AppImage$/{print $1; exit}' release-artifacts/SHA256SUMS.txt)"
+          python3 scripts/refresh-arch-hashes.py "$version" "$x64" "$arm64"
+          if git diff --quiet -- packaging/arch/PKGBUILD; then
+            echo "PKGBUILD is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/arch/PKGBUILD
+          git commit -m "chore(arch): refresh PKGBUILD for $version"
+          git push origin master || echo "::warning::could not push PKGBUILD update (master moved)"
