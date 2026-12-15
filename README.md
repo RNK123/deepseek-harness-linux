@@ -11,8 +11,6 @@
 
 # DeepSeek Harness for CachyOS
 
-English | [中文](README.zh.md)
-
 Community packaging of the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) desktop app for **CachyOS** (`x86_64`) and **AppImage** (`x86_64`). This is an independent downstream fork, not an official DeepSeek project.
 
 It builds on top of upstream's `linux-x64` Electron support and publishes **x86_64 AppImage** releases with `SHA256SUMS.txt`, a CachyOS/Arch `PKGBUILD`, and AppImage auto-updates via GitHub Releases.
