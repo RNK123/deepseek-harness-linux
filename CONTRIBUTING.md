@@ -1,7 +1,5 @@
 # Contributing
 
-English | [中文](CONTRIBUTING.zh.md)
-
 This repository packages the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) desktop app for CachyOS (`PKGBUILD`) and `x86_64` AppImage.
 
 Upstream agent, runtime, plugin, and web UI issues belong in [deepseek-ai/deepseek-harness discussions](https://github.com/deepseek-ai/deepseek-harness/discussions); this repository only maintains the CachyOS / AppImage packaging layer.

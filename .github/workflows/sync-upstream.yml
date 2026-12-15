@@ -177,7 +177,43 @@ jobs:
           fi
 
           echo "rebasing commits after $old_base_tag ($old_base) onto $target ($target_commit)"
-          git rebase --onto "$target_commit" "$old_base" master
+          is_pruned_path() {
+            case "$1" in
+              .github/workflows/linux-desktop.yml|.github/workflows/sync-upstream.yml) return 1 ;;
+              .github/workflows/*.yml|.gitlab-ci.yml|.github/pull_request_template.md) return 0 ;;
+              .github/issue-management/*|.github/preview-sizing/*|.github/review-ownership/*|.github/stale-pull-requests/*) return 0 ;;
+              README.zh.md|CONTRIBUTING.zh.md) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          if ! git rebase --onto "$target_commit" "$old_base" master; then
+            while [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; do
+              unmerged="$(git diff --name-only --diff-filter=U)"
+              [ -n "$unmerged" ] || exit 1
+              while IFS= read -r file; do
+                if is_pruned_path "$file"; then
+                  git rm -f -- "$file"
+                else
+                  echo "::error::conflict on non-pruned file during rebase: $file"
+                  exit 1
+                fi
+              done <<< "$unmerged"
+              if git diff --cached --quiet; then
+                GIT_EDITOR=true git rebase --skip || true
+              else
+                GIT_EDITOR=true git rebase --continue || true
+              fi
+            done
+          fi
+
+          # Prune any newly added upstream workflows so only our two workflows stay active.
+          find .github/workflows -maxdepth 1 -type f -name '*.yml' \
+            ! -name 'linux-desktop.yml' ! -name 'sync-upstream.yml' -delete
+          if ! git diff --quiet -- .github/workflows; then
+            git add -A .github/workflows
+            git commit -m "chore(ci): prune newly added upstream workflows"
+          fi
 
       - name: Verify the rebased tree
         if: steps.compare.outputs.needed == 'true'
