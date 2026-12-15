@@ -21,7 +21,7 @@ source=(
 )
 sha256sums=(
   '982c2859568d83d2576110a527c545f04641f4008bdb2cfeb6758f333c0fb07a'
-  'SKIP'
+  'e4e6ee732852d17821ed9f3fc552610a2dbca17a5690cc70f39f8befb232ac6d'
 )
 
 package() {
