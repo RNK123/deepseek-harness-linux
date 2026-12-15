@@ -1,23 +1,30 @@
-# 贡献
+# 参与贡献
 
 [English](CONTRIBUTING.md) | 中文
 
-感谢你愿意为 DeepSeek Harness 作出贡献！
+本仓库为官方 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 桌面应用提供 Linux（x64 与 arm64，AppImage / `.deb` / `.rpm` / `.tar.gz` / Arch `PKGBUILD`）社区打包。
 
-我们深信开源社区的力量，这份信念从项目最初就塑造着 DeepSeek Harness。
+与 Agent、运行时、插件或 Web UI 相关的上游问题请提交至 [deepseek-ai/deepseek-harness 讨论区](https://github.com/deepseek-ai/deepseek-harness/discussions)；本仓库仅维护 Linux 打包层。
 
-DeepSeek Harness 仍处于早期阶段，并在积极开发中。很抱歉，我们目前无法接受外部 PR（Pull Request）。不过，贡献代码远非帮助本仓库建设的唯一途径。你还可以通过许多其他方式参与进来：
+## 本地开发与验证
 
-- 在 GitHub Discussions 中发现并报告问题或 bug：
-  - 为你希望引起团队关注的讨论投票。我们的团队规模很小，可能无法回复每个帖子，但我们会持续关注，并在分配资源时将这些讨论纳入考虑。
-- 为生态系统作出贡献：
-  - 创建令你感兴趣的插件，并分享给其他人：
-    - 为你的 GitHub 项目添加 `dsh-plugin` 话题，让其他人更容易找到你的插件。
-  - 撰写有关 DeepSeek Harness 的博客文章和操作指南。
-  - 回答问题并帮助其他社区成员。
+```sh
+git clone https://github.com/RNK123/deepseek-harness-linux
+cd deepseek-harness-linux
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run test:linux
+```
 
-DeepSeek Harness 的设计支持深度定制。我们并不认为官方仓库中的包天然就比社区开发的包更重要。你可以将本仓库看作一种理念、一份官方示例以及一处灵感来源，而不是我们要求社区遵循的方向。
+本地构建 Linux 产物（如需同时打包全部格式，请设置 `DSH_DESKTOP_LINUX_TARGETS=AppImage,deb,tar.gz,rpm`）：
 
-我们已经看到社区中涌现出令人期待的项目，也希望生态系统继续沿着自己的方向发展。
+```sh
+pnpm run build
+pnpm run package:desktop:linux:x64:local
+```
 
-探索未至之境。
+产物位于 `apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/`。
+
+## 许可协议
+
+向本仓库提交贡献即表示同意按 [LICENSE](LICENSE) 中的 MIT 许可证发布。

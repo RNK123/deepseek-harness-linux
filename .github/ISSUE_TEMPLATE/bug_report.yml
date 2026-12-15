@@ -1,0 +1,45 @@
+name: Linux packaging bug
+description: Report a problem with the Linux packages, installer, auto-update, or CI builds.
+labels: ['bug']
+body:
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      placeholder: e.g. Ubuntu 24.04, Fedora 42, Arch Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - x86_64 (x64)
+        - aarch64 (arm64)
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Install method / format
+      options:
+        - install-linux.sh (AppImage + dsh-update)
+        - AppImage (manual)
+        - .deb
+        - .rpm
+        - .tar.gz
+        - Arch PKGBUILD
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or terminal output
+      render: shell
