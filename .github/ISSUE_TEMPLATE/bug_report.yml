@@ -1,34 +1,21 @@
-name: Linux packaging bug
-description: Report a problem with the Linux packages, installer, auto-update, or CI builds.
+name: Packaging bug
+description: Report a problem with the CachyOS PKGBUILD, AppImage, auto-update, or CI build.
 labels: ['bug']
 body:
   - type: input
     id: distro
     attributes:
       label: Distribution and version
-      placeholder: e.g. Ubuntu 24.04, Fedora 42, Arch Linux
-    validations:
-      required: true
-  - type: dropdown
-    id: arch
-    attributes:
-      label: Architecture
-      options:
-        - x86_64 (x64)
-        - aarch64 (arm64)
+      placeholder: e.g. CachyOS (x86_64)
     validations:
       required: true
   - type: dropdown
     id: format
     attributes:
-      label: Install method / format
+      label: Install method
       options:
-        - install-linux.sh (AppImage + dsh-update)
-        - AppImage (manual)
-        - .deb
-        - .rpm
-        - .tar.gz
-        - Arch PKGBUILD
+        - CachyOS PKGBUILD
+        - AppImage
     validations:
       required: true
   - type: textarea
