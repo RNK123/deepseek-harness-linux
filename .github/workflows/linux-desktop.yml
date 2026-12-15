@@ -109,19 +109,35 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
+      - name: Build CachyOS Arch package and pacman repo
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./apps/desktop/package.json').version")"
+          appimage="$(basename "$(ls release-artifacts/*.AppImage | head -1)")"
+          x64="$(sha256sum "release-artifacts/$appimage" | awk '{print $1}')"
+          python3 scripts/refresh-arch-hashes.py "$version" "$x64"
+          docker run --rm -v "$PWD:/work" -w /work archlinux:base-devel \
+            bash scripts/build-arch-package.sh \
+              "$version" \
+              "release-artifacts/$appimage" \
+              "apps/desktop/resources/icon.png" \
+              "packaging/arch/PKGBUILD" \
+              "release-artifacts"
+
       - name: Generate checksums and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./apps/desktop/package.json').version")"
+          pkgver="$(python3 -c 'import re, sys; v=sys.argv[1]; print(re.sub(r"-(alpha|beta|rc)\.", r"\1", v).replace("-", ""))' "$version")"
           tag="v$version"
           cd release-artifacts
-          sha256sum *.AppImage > SHA256SUMS.txt
+          sha256sum *.AppImage *.pkg.tar.zst > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
 
-          sed -e "s|__VERSION__|$version|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+          sed -e "s|__VERSION__|$version|g" -e "s|__PKGVER__|$pkgver|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
             docs/RELEASE_NOTES.md > /tmp/release-notes.md
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -130,6 +146,9 @@ jobs:
 
           gh release create "$tag" \
             release-artifacts/*.AppImage \
+            release-artifacts/*.pkg.tar.zst \
+            release-artifacts/deepseek-harness.db \
+            release-artifacts/deepseek-harness.files \
             release-artifacts/stable-linux.yml \
             release-artifacts/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
@@ -142,6 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p "require('./apps/desktop/package.json').version")"
+          git checkout -- packaging/arch/PKGBUILD
           git fetch origin master
           if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/master)" ]; then
             echo "Release commit is not origin/master; skipping PKGBUILD update"

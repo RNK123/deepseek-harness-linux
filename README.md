@@ -13,19 +13,52 @@
 
 Community packaging of the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) desktop app for **CachyOS** (`x86_64`) and **AppImage** (`x86_64`). This is an independent downstream fork, not an official DeepSeek project.
 
-It builds on top of upstream's `linux-x64` Electron support and publishes **x86_64 AppImage** releases with `SHA256SUMS.txt`, a CachyOS/Arch `PKGBUILD`, and AppImage auto-updates via GitHub Releases.
+It builds on top of upstream's `linux-x64` Electron support and publishes **CachyOS/Arch `.pkg.tar.zst` packages**, a **pacman repository** (for `pacman -Syu` updates), a `PKGBUILD`, and **x86_64 AppImage** releases with `SHA256SUMS.txt` and in-app updates via GitHub Releases.
 
 ## Install
 
-### CachyOS (`PKGBUILD`)
+### CachyOS — Quick install (recommended)
+
+Install the latest prebuilt `.pkg.tar.zst` package in one command (verifies SHA-256 and installs via `pacman -U`, no `git clone` required):
 
 ```sh
-git clone https://github.com/RNK123/deepseek-harness-linux
-cd deepseek-harness-linux/packaging/arch
-makepkg -si
+curl -fsSL https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/packaging/arch/install.sh | bash
+```
+
+To also configure the `[deepseek-harness]` pacman repository so future `sudo pacman -Syu` runs update DeepSeek Harness automatically:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/packaging/arch/install.sh | bash -s -- --repo
 ```
 
 Then run `deepseek-harness` or open **DeepSeek Harness** from your application menu.
+
+### CachyOS — Pacman repository (manual setup)
+
+Add this block to `/etc/pacman.conf`:
+
+```ini
+[deepseek-harness]
+SigLevel = Optional TrustAll
+Server = https://github.com/RNK123/deepseek-harness-linux/releases/latest/download
+```
+
+Then sync and install:
+
+```sh
+sudo pacman -Sy deepseek-harness-bin
+```
+
+### CachyOS — Direct `pacman -U` or `PKGBUILD`
+
+- **Direct `pacman -U`:** download or pass the `.pkg.tar.zst` URL from [Releases](https://github.com/RNK123/deepseek-harness-linux/releases):
+  ```sh
+  sudo pacman -U https://github.com/RNK123/deepseek-harness-linux/releases/download/<tag>/deepseek-harness-bin-<pkgver>-1-x86_64.pkg.tar.zst
+  ```
+- **`PKGBUILD` (`makepkg -si`):** build from the standalone `PKGBUILD` without cloning the repository:
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/packaging/arch/install.sh | bash -s -- --pkgbuild
+  ```
 
 ### AppImage
 
@@ -40,14 +73,16 @@ Every release ships `SHA256SUMS.txt`. Verify downloads with `sha256sum -c SHA256
 
 ## Updates
 
+- **CachyOS (pacman repo):** automatic with `sudo pacman -Syu`.
+- **CachyOS (standalone install):** re-run the `install.sh` one-liner or `pacman -U` with the new release.
 - **AppImage:** checks for updates in-app via the generic feed (`stable-linux.yml`) attached to each GitHub Release.
-- **CachyOS (`PKGBUILD`):** pull the updated `PKGBUILD` and re-run `makepkg -si`.
 
 ## Platform support
 
 | Target | Artifact | Auto-update |
 |---|---|---|
-| CachyOS (`x86_64`) | `packaging/arch/PKGBUILD` | Rebuild with `makepkg -si` |
+| CachyOS (`x86_64`) | `deepseek-harness-bin-*-x86_64.pkg.tar.zst` + pacman repo (`deepseek-harness.db`) | `sudo pacman -Syu` |
+| CachyOS (`PKGBUILD`) | `packaging/arch/PKGBUILD` | Re-run `install.sh --pkgbuild` or `makepkg -si` |
 | AppImage (`x86_64`) | `deepseek-harness-*-linux-x86_64-unsigned.AppImage` | In-app (`stable-linux.yml`) |
 
 **Requirements:** `x86_64` Linux (CachyOS / Arch) with glibc 2.28+ and ~450 MB of disk. The AppImage uses the static runtime (`appimage` toolset `1.0.3`), so `libfuse2` is not required; in containers without FUSE, pass `--appimage-extract-and-run`.
