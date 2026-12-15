@@ -14,18 +14,8 @@ concurrency:
 
 jobs:
   build:
-    name: Build Linux ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-24.04
-            feed: stable-linux.yml
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            feed: stable-linux-arm64.yml
-    runs-on: ${{ matrix.runner }}
+    name: Build Linux x64 AppImage
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -42,24 +32,23 @@ jobs:
       - name: Run Linux packaging tests
         run: pnpm run test:linux
 
-      - name: Install packaging and smoke-test tools
+      - name: Install smoke-test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm xvfb
+          sudo apt-get install -y -qq xvfb
 
-      - name: Package Linux ${{ matrix.arch }} artifacts
+      - name: Package Linux x64 AppImage
         env:
           DSH_DESKTOP_UNSIGNED: '1'
           DSH_DESKTOP_TARGET_PLATFORM: linux
-          DSH_DESKTOP_TARGET_ARCH: ${{ matrix.arch }}
+          DSH_DESKTOP_TARGET_ARCH: x64
           DSH_DESKTOP_APP_ID: com.deepseek.harness
           DSH_DESKTOP_UPDATE_CHANNEL: stable
-          DSH_DESKTOP_LINUX_TARGETS: AppImage,deb,tar.gz,rpm
           DSH_DESKTOP_LINUX_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download
-        run: pnpm run package:desktop:linux:${{ matrix.arch }}:local
+        run: pnpm run package:desktop:linux:x64:local
 
       - name: Smoke-test the AppImage
-        working-directory: apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts
+        working-directory: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
         run: |
           appimage="$(ls *.AppImage | head -1)"
           chmod +x "$appimage"
@@ -80,14 +69,14 @@ jobs:
             cat /tmp/appimage.log
             exit 1
           fi
-          echo "AppImage (${{ matrix.arch }}) started and served the host"
+          echo "AppImage (x64) started and served the host"
 
       - name: Ensure update feed YAML
         working-directory: apps/desktop
         run: |
           version="$(node -p "require('./package.json').version")"
-          artifacts=".desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts"
-          feed="$artifacts/${{ matrix.feed }}"
+          artifacts=".desktop-build/targets/linux-x64/unsigned-artifacts"
+          feed="$artifacts/stable-linux.yml"
           if [ ! -f "$feed" ]; then
             appimage="$(basename "$(ls "$artifacts"/*.AppImage | head -1)")"
             sha512="$(openssl dgst -sha512 -binary "$artifacts/$appimage" | base64 -w0)"
@@ -98,16 +87,13 @@ jobs:
           fi
           cat "$feed"
 
-      - name: Upload ${{ matrix.arch }} artifacts
+      - name: Upload x64 artifacts
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: linux-${{ matrix.arch }}
+          name: linux-x64
           path: |
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.AppImage
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.deb
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.rpm
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/*.tar.gz
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/unsigned-artifacts/${{ matrix.feed }}
+            apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/*.AppImage
+            apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/stable-linux.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -131,7 +117,7 @@ jobs:
           version="$(node -p "require('./apps/desktop/package.json').version")"
           tag="v$version"
           cd release-artifacts
-          sha256sum *.AppImage *.deb *.rpm *.tar.gz > SHA256SUMS.txt
+          sha256sum *.AppImage > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
 
@@ -144,20 +130,15 @@ jobs:
 
           gh release create "$tag" \
             release-artifacts/*.AppImage \
-            release-artifacts/*.deb \
-            release-artifacts/*.rpm \
-            release-artifacts/*.tar.gz \
             release-artifacts/stable-linux.yml \
-            release-artifacts/stable-linux-arm64.yml \
             release-artifacts/SHA256SUMS.txt \
-            scripts/install-linux.sh \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
             --title "DeepSeek Harness $version" \
             --notes-file /tmp/release-notes.md
 
-      - name: Refresh Arch PKGBUILD hashes
+      - name: Refresh CachyOS PKGBUILD hashes
         run: |
           set -euo pipefail
           version="$(node -p "require('./apps/desktop/package.json').version")"
@@ -168,8 +149,7 @@ jobs:
           fi
           git checkout -B master origin/master
           x64="$(awk '/linux-x86_64-unsigned\.AppImage$/{print $1; exit}' release-artifacts/SHA256SUMS.txt)"
-          arm64="$(awk '/linux-arm64-unsigned\.AppImage$/{print $1; exit}' release-artifacts/SHA256SUMS.txt)"
-          python3 scripts/refresh-arch-hashes.py "$version" "$x64" "$arm64"
+          python3 scripts/refresh-arch-hashes.py "$version" "$x64"
           if git diff --quiet -- packaging/arch/PKGBUILD; then
             echo "PKGBUILD is already current"
             exit 0

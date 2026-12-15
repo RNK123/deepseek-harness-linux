@@ -144,7 +144,7 @@ jobs:
             exit 0
           fi
           if [ -n "$tag_commit" ] && git diff --quiet "$tag_commit..HEAD" -- \
-            apps/desktop scripts/install-linux.sh package.json pnpm-lock.yaml .github/workflows/linux-desktop.yml; then
+            apps/desktop package.json pnpm-lock.yaml .github/workflows/linux-desktop.yml; then
             echo "no release-relevant changes since $tag"
             exit 0
           fi
