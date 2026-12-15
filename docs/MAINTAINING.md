@@ -47,7 +47,11 @@ If an upstream change conflicts with the fork commits:
    `DSH_DESKTOP_LINUX_FEED_URL=https://github.com/<repo>/releases/latest/download`.
 2. Runs `pnpm run test:linux` and boots the built AppImage under `xvfb-run`
    until `dsh web: http` is logged.
-3. Publishes a `v<version>` GitHub Release containing the `x86_64` AppImage,
+3. Builds `deepseek-harness-bin-<pkgver>-1-x86_64.pkg.tar.zst` and the pacman
+   repository database (`deepseek-harness.db`, `deepseek-harness.files`) inside
+   an `archlinux:base-devel` container via `scripts/build-arch-package.sh`.
+4. Publishes a `v<version>` GitHub Release containing the `x86_64` AppImage,
+   `.pkg.tar.zst`, `deepseek-harness.db`, `deepseek-harness.files`,
    `stable-linux.yml`, and `SHA256SUMS.txt`.
-4. Refreshes `packaging/arch/PKGBUILD` version and SHA-256 hash on `master`
+5. Refreshes `packaging/arch/PKGBUILD` version and SHA-256 hash on `master`
    when the released commit matches `origin/master`.
