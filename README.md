@@ -1,77 +1,93 @@
-# DeepSeek Harness
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="https://github.com/RNK123/deepseek-harness-linux/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/RNK123/deepseek-harness-linux?include_prereleases&label=release"></a>
+  <a href="https://github.com/RNK123/deepseek-harness-linux/actions/workflows/sync-upstream.yml"><img alt="Upstream sync" src="https://github.com/RNK123/deepseek-harness-linux/actions/workflows/sync-upstream.yml/badge.svg"></a>
+  <a href="#platform-support"><img alt="Platform: Linux x64 + arm64" src="https://img.shields.io/badge/platform-linux%20x64%20%2B%20arm64-lightgrey.svg"></a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/app-screenshot.png" alt="DeepSeek Harness desktop running on Linux" width="90%">
+</p>
+
+# DeepSeek Harness for Linux
 
 English | [中文](README.zh.md)
 
-DeepSeek Harness (`dsh`) is an open-source agent harness developed by [DeepSeek AI](https://deepseek.com).
+Community Linux packaging for the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) desktop app. This is an independent downstream fork, not an official DeepSeek project.
 
-It is built on an **everything-is-a-plugin** architecture and powered by [Cordis](https://github.com/cordiverse/cordis), whose design is described in [_A Programming Paradigm for Spatiotemporal Composability_](https://arxiv.org/abs/2608.25512).
+It builds on top of upstream's `linux-x64` Electron support and publishes unified **x64 and arm64** releases in **AppImage**, **`.deb`**, **`.rpm`**, and **`.tar.gz`** formats, plus an Arch `PKGBUILD`, `SHA256SUMS.txt`, a one-command installer, and AppImage auto-updates via GitHub Releases.
 
-Documentation: [https://deepseek-harness.github.io/deepseek-harness/](https://deepseek-harness.github.io/deepseek-harness/)
+## Install
 
-## Developer preview
-
-DeepSeek Harness is in _developer preview_ and iterating rapidly. **THERE WILL BE COMPATIBILITY-BREAKING CHANGES.**
-
-Review the [safety notice](SAFETY.md) before running the project.
-
-## Run
-
-### Run from `npm`
-
-Install `Node.js`, then run:
+One command (installs to `~/.local`):
 
 ```sh
-npx @deepseek-ai/dsh web
+curl -fsSL https://github.com/RNK123/deepseek-harness-linux/releases/latest/download/install-linux.sh | bash
 ```
 
-The command starts the Web UI at `http://127.0.0.1:3080` by default and opens it in the default browser for a local launch. An SSH launch only prints the host URL because the SSH client or editor owns the local forwarded address. Pass `--no-open` to run the server without opening a browser. See [Web UI guide](docs/user/guide/index.md).
+Then run `deepseek-harness` or open **DeepSeek Harness** from your application menu.
 
-### Run from source
+Manual options, from [Releases](https://github.com/RNK123/deepseek-harness-linux/releases):
 
-To run from a repository checkout:
+| Format | Install |
+|---|---|
+| AppImage | `chmod +x deepseek-harness-*.AppImage && ./deepseek-harness-*.AppImage` |
+| Debian / Ubuntu | `sudo apt install ./deepseek-harness-*.deb` |
+| Fedora / RHEL | `sudo dnf install ./deepseek-harness-*.rpm` |
+| Arch Linux | `cd packaging/arch && makepkg -si` |
+| Portable | `tar -xzf deepseek-harness-*.tar.gz && ./deepseek-harness-*/deepseek-harness` |
+
+Every release ships `SHA256SUMS.txt`. Verify downloads with `sha256sum -c SHA256SUMS.txt --ignore-missing`.
+
+## Updates
+
+AppImages (x64 and arm64) use the generic feed (`stable-linux.yml` / `stable-linux-arm64.yml`) attached to each GitHub Release to check for updates in-app.
+
+From a terminal, `dsh-update` performs the same download, SHA-256 verification, and install flow:
 
 ```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git
-cd deepseek-harness
-pnpm install
+dsh-update --check   # report whether a newer release exists
+dsh-update           # download, verify SHA256SUMS and replace the installed AppImage
+dsh-update --force   # reinstall the current release
+```
+
+`.deb`, `.rpm`, and `.tar.gz` users update by installing the newer release package.
+
+## Platform support
+
+| Platform | Artifacts | Auto-update |
+|---|---|---|
+| Linux x64 | AppImage, `.deb`, `.rpm`, `.tar.gz`, Arch `PKGBUILD` | AppImage (`stable-linux.yml`) |
+| Linux arm64 | AppImage, `.deb`, `.rpm`, `.tar.gz`, Arch `PKGBUILD` | AppImage (`stable-linux-arm64.yml`) |
+
+**Requirements:** x64 or arm64 Linux with glibc 2.28+ and ~450 MB of disk. The AppImage uses the static runtime (`appimage` toolset `1.0.3`), so `libfuse2` is not required; in containers without FUSE, pass `--appimage-extract-and-run`.
+
+**Notes**
+
+- Builds are unsigned; verify downloads against `SHA256SUMS.txt`.
+- Native glibc LibreOfficeKit (`@deepseek-ai/libreoffice-kit-linux-{x64,arm64}-glibc`) and the bundled Node/pnpm/Python runtime are included.
+- The in-app updater only moves forward. To downgrade, install an older tag manually (`install-linux.sh --version v<version>`).
+
+## Build from source
+
+Requirements: Linux (x64 or arm64), Node 24.22+ (or Node 26.13+), pnpm 11, git (`rpm` package if building `.rpm`).
+
+```sh
+git clone https://github.com/RNK123/deepseek-harness-linux
+cd deepseek-harness-linux
+pnpm install --frozen-lockfile
 pnpm run build
-pnpm dsh web
+DSH_DESKTOP_LINUX_TARGETS=AppImage,deb,tar.gz,rpm pnpm run package:desktop:linux:x64:local
 ```
 
-`pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding.
+For arm64 on an arm64 Linux host, replace `x64` with `arm64`. Without `DSH_DESKTOP_LINUX_TARGETS`, local builds produce an AppImage only. Artifacts land in `apps/desktop/.desktop-build/targets/linux-<arch>/unsigned-artifacts/`.
 
-## Community and support
+## Syncing with upstream
 
-- Submit feedback or bug reports through [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions).
-- Add the [`dsh-plugin`](https://github.com/topics/dsh-plugin) topic to your plugin repository for discoverability.
-- Join <a href="https://discord.gg/4MrtZUhpxg">DeepSeek Harness Discord community</a>.
+`.github/workflows/sync-upstream.yml` checks `deepseek-ai/deepseek-harness` hourly for newer `dsh-v*` tags (using full semver ordering), rebases the minimal Linux packaging commits onto the latest tag, runs `pnpm run typecheck` and `pnpm run test:linux`, updates `master` and `v<version>`, and triggers `.github/workflows/linux-desktop.yml` to build and publish x64 + arm64 artifacts.
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Development
-
-Start with the [development guide](docs/development.md) and [architecture documentation](docs/architecture.md).
-
-`pnpm run dev:web` builds, serves, and rebuilds client bundles on source edits in one terminal, and `make help` lists the matching Make targets for Web and Desktop; the guide's application commands section owns the full table.
-
-For agents, follow [AGENTS.md](AGENTS.md).
-
-## Citation
-
-```bibtex
-@misc{deepseek-harness2026,
-  title={DeepSeek Harness: Everything is a Plugin},
-  author={DeepSeek-AI},
-  year={2026},
-  publisher={GitHub},
-  howpublished={\url{https://github.com/deepseek-ai/deepseek-harness}},
-}
-```
+See [docs/MAINTAINING.md](docs/MAINTAINING.md) for maintenance details and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 ## License
 
-[MIT](LICENSE)
-
-Third-party dependencies and their licenses are disclosed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT, matching upstream. DeepSeek Harness is a DeepSeek AI project; this repository is an independent community packaging fork.
