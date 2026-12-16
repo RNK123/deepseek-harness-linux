@@ -12,7 +12,7 @@ vi.mock('electron-updater', () => ({
   default: { autoUpdater: { autoDownload: true, autoInstallOnAppQuit: true } },
 }))
 
-const { DesktopUpdateCoordinator } = await import('../src/update-coordinator.ts')
+const { DesktopUpdateCoordinator, assertWritableAppImageTarget } = await import('../src/update-coordinator.ts')
 
 describe('desktop release metadata', () => {
   it('accepts one exact release identity for Electron and dsh', () => {
@@ -448,4 +448,28 @@ it('does not diagnose a filesystem cause from error wording alone', async () => 
   await f.coordinator.check()
   f.downloadUpdate.mockRejectedValueOnce(new Error('ENOSPC or EACCES in a remote response'))
   expect((await f.coordinator.download('1.1.0-rc.2')).downloadFailure).toBeUndefined()
+})
+
+describe('assertWritableAppImageTarget', () => {
+  it('ignores non-linux platforms and missing APPIMAGE', () => {
+    expect(() => assertWritableAppImageTarget({ APPIMAGE: '/opt/deepseek-harness/app.AppImage' }, 'darwin')).not.toThrow()
+    expect(() => assertWritableAppImageTarget({}, 'linux')).not.toThrow()
+  })
+
+  it('rejects a non-writable Linux AppImage directory with EACCES and package-manager guidance', () => {
+    let caught: unknown
+    try {
+      assertWritableAppImageTarget({ APPIMAGE: '/nonexistent-readonly-dir/deepseek-harness.AppImage' }, 'linux')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error & { code?: string; path?: string }).code).toBe('EACCES')
+    expect((caught as Error & { path?: string }).path).toBe('/nonexistent-readonly-dir/deepseek-harness.AppImage')
+    expect((caught as Error).message).toMatch(/sudo pacman -Syu/u)
+  })
+
+  it('accepts a writable Linux AppImage directory', () => {
+    expect(() => assertWritableAppImageTarget({ APPIMAGE: '/tmp/deepseek-harness.AppImage' }, 'linux')).not.toThrow()
+  })
 })
