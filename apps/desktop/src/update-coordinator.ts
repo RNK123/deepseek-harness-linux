@@ -1,7 +1,7 @@
 /** User-authorized downloads and separate installation of one version-bound Desktop release. */
 
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { accessSync, constants, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import electronUpdater, { type AppUpdater, type ProgressInfo, type UpdateInfo, type UpdateCheckResult } from 'electron-updater'
 import { gt, valid } from 'semver'
@@ -15,6 +15,33 @@ import { selectUpdateChannel } from './updates/electron-updater/channel.ts'
 import { discardDesktopUpdate } from './updates/electron-updater/discard.ts'
 
 const { autoUpdater } = electronUpdater
+
+/**
+ * Verify that a Linux AppImage install directory is writable before downloading an update.
+ * System-managed installs (such as pacman packages under `/opt`) cannot be replaced in-place by
+ * an unprivileged user and must be updated through the system package manager instead.
+ * @param env - Process environment supplying `APPIMAGE`.
+ * @param platform - Target OS platform.
+ */
+export function assertWritableAppImageTarget(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (platform !== 'linux') return
+  const appImagePath = env.APPIMAGE
+  if (appImagePath === undefined || appImagePath === '') return
+  const targetDir = dirname(appImagePath)
+  try {
+    accessSync(targetDir, constants.W_OK)
+  } catch (error) {
+    const rawCode = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+    const code = rawCode === 'EACCES' || rawCode === 'EPERM' || rawCode === 'EROFS' ? rawCode : 'EACCES'
+    throw Object.assign(
+      new Error(`AppImage directory ${targetDir} is not writable by the current user; update via your system package manager (e.g. sudo pacman -Syu).`),
+      { code, path: appImagePath },
+    )
+  }
+}
 
 /** Owns one updater target until its download and installation settle. */
 export class DesktopUpdateCoordinator {
@@ -205,6 +232,7 @@ export class DesktopUpdateCoordinator {
       if (version !== this.candidate) throw new Error('desktop update: download confirmation is stale')
       this.setState({ phase: 'downloading', version, percent: 0 })
       try {
+        if (this.updater === autoUpdater) assertWritableAppImageTarget()
         await this.updater.downloadUpdate(this.cancellation)
         if (generation !== this.generation || this.disposed) return this.current
         if (!this.downloaded) throw new Error('desktop update: platform preparation did not report readiness')
