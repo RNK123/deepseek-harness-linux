@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { JsonBlock, MarkdownText } from './markdown-test-components.tsx'
 import { LinkIconMedium, MarkdownDelegateProvider } from '../src/client/index.ts'
 import { cjkFriendlyStrong } from '../src/client/markdown/cjkFriendlyStrong.ts'
+import { loadHighlighter } from '../src/client/markdown/highlight.ts'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await Promise.all([loadKatex(), loadHighlighter()])
+})
 
 describe('MarkdownText', () => {
   it('renders CommonMark and GFM elements as semantic DOM', () => {

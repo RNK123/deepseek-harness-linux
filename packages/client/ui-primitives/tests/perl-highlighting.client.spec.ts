@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { highlightLines, patchPerlGrammar, subscribeGrammarLoaded } from '../src/client/markdown/highlight.ts'
+import { highlightLines, loadHighlighter, patchPerlGrammar, subscribeGrammarLoaded } from '../src/client/markdown/highlight.ts'
 import type { HighlightSpan } from '../src/client/markdown/highlight.ts'
 
 const PERL_SOURCE = [
@@ -26,8 +26,11 @@ function colored(lines: HighlightSpan[][], index: number): string[] {
 }
 
 it('ends bare Perl match patterns in list and expression contexts', async () => {
+  await loadHighlighter()
   const ready = Promise.withResolvers<undefined>()
-  const dispose = subscribeGrammarLoaded(() => { ready.resolve(undefined) })
+  const dispose = subscribeGrammarLoaded(() => {
+    if (highlightLines('1;', 'perl') !== undefined) ready.resolve(undefined)
+  })
   const timer = setTimeout(() => { ready.reject(new Error('Perl grammar did not load within 10 seconds')) }, 10_000)
   try {
     if (highlightLines('1;', 'perl') === undefined) await ready.promise
