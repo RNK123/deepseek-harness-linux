@@ -6,15 +6,19 @@
 // apart from code-block.client.spec.tsx so its lazy-grammar timing cannot
 // race that file's first-touch assertions (files run isolated).
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import { CodeBlock } from '../src/client/markdown/CodeBlock.tsx'
-import { StreamingHighlightSession } from '../src/client/markdown/highlight.ts'
+import { StreamingHighlightSession, loadHighlighter } from '../src/client/markdown/highlight.ts'
 import { markdownLabels } from './labels.client.ts'
 
 const LABELS = markdownLabels.code
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await loadHighlighter()
+})
 
 /**
  * One arm's rendered token tree, with every style channel the settled shiki

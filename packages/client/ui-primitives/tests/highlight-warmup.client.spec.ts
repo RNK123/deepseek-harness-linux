@@ -21,18 +21,20 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe('highlighter warm-up', () => {
-  it('builds the highlighter in the first idle period instead of a task queued at module load', async () => {
-    const idle: (() => void)[] = []
-    vi.stubGlobal('requestIdleCallback', vi.fn((callback: () => void) => { idle.push(callback); return idle.length }))
+describe('highlighter lazy loading', () => {
+  it('defers Shiki runtime construction until a supported language is requested', async () => {
+    const idle = vi.fn()
+    vi.stubGlobal('requestIdleCallback', idle)
     const timeout = vi.spyOn(globalThis, 'setTimeout')
 
-    const { highlightToHtml } = await import('../src/client/markdown/highlight.ts')
+    const { highlightToHtml, loadHighlighter } = await import('../src/client/markdown/highlight.ts')
 
     expect(timeout).not.toHaveBeenCalled()
-    expect(idle).toHaveLength(1)
+    expect(idle).not.toHaveBeenCalled()
     expect(shiki.created).toBe(0)
-    idle[0]!()
+    expect(highlightToHtml('const a = 1', 'ts')).toBeUndefined()
+
+    await loadHighlighter()
     expect(shiki.created).toBe(1)
     expect(highlightToHtml('const a = 1', 'ts')).toContain('<pre class="shiki')
     expect(shiki.created).toBe(1)

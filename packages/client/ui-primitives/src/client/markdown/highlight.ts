@@ -5,28 +5,12 @@
  * @see [Rendering agent output](../../../README.md#rendering-agent-output)
  */
 
-import { createHighlighterCoreSync, createCssVariablesTheme } from 'shiki/core'
-import { createJavaScriptRegexEngine, defaultJavaScriptRegexConstructor } from 'shiki/engine/javascript'
-import langTs from '@shikijs/langs/typescript'
-import langBash from '@shikijs/langs/shellscript'
-import langJson from '@shikijs/langs/json'
 import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core'
+import type { LanguageRegistration } from 'shiki/core'
 import type { CSSProperties } from 'react'
 
-/** A shiki grammar module's default export (a `LanguageRegistration[]`), taken
- *  from a boot grammar so no direct `@shikijs/types` dependency is needed. */
-type LangModule = { default: typeof langTs }
-
-/**
- * Grammars the singleton loads at boot; each entry's own `name` is the id
- * `codeToTokens`/`codeToHtml` resolve. The JS-family aliases (js/jsx/ts/tsx)
- * resolve to the TypeScript grammar rather than a separate one: it tokenizes
- * plain TS/JS exactly, and JSX/TSX approximately (shiki's TS grammar is not the
- * dedicated TSX grammar, so JSX elements tokenize imperfectly) — an accepted
- * trade to keep the boot set to one JS-family grammar. Every other language in
- * the shared extension table loads lazily through {@link LAZY_GRAMMARS}.
- */
-const LANGS = [langTs, langBash, langJson]
+/** A shiki grammar module's default export. */
+type LangModule = { default: LanguageRegistration[] }
 
 /**
  * Replace the Go grammar's repeated one-line struct-field rule with the rule
@@ -307,27 +291,6 @@ export function supportsHighlighting(lang: string | undefined): boolean {
   return grammarForHint(lang) !== undefined
 }
 
-/** All token colors resolve through `--shiki-*` custom properties (theme package sheets). */
-const cssVariablesTheme = createCssVariablesTheme({
-  name: 'css-variables',
-  variablePrefix: '--shiki-',
-  fontStyle: true,
-})
-
-/**
- * The client regex engine compiles each TextMate pattern when its scanner is
- * created. Shiki otherwise defers patterns longer than 3,000 characters until
- * their first match; that compilation counts against Shiki's 500 ms per-line
- * budget and can return a partial token stream under host contention. Eager
- * compilation leaves the same budget in place for scanning user content.
- */
-const regexEngine = createJavaScriptRegexEngine({
-  forgiving: true,
-  regexConstructor: pattern => defaultJavaScriptRegexConstructor(pattern, {
-    lazyCompileLength: Number.POSITIVE_INFINITY,
-  }),
-})
-
 /**
  * Lines at least this many UTF-16 units long render as one uncolored token.
  * With the JavaScript regex engine, scanning one JavaScript string-literal
@@ -339,51 +302,51 @@ const regexEngine = createJavaScriptRegexEngine({
 const TOKENIZE_MAX_LINE_LENGTH = 1000
 
 let singleton: HighlighterCore | undefined
+let pendingSingleton: Promise<HighlighterCore> | undefined
 
-/** Representative paths through every boot grammar, compiled before user content is timed. */
-const BOOT_GRAMMAR_WARMUPS = [
-  { lang: 'typescript', code: 'const answer: number = 42' },
-  { lang: 'shellscript', code: 'printf \'%s\\n\' "$HOME"' },
-  { lang: 'json', code: '{"ready":true}' },
-] as const
-
-/** Construct and pre-tokenize the boot grammars outside the user-content scan budget. */
-function createHighlighter(): HighlighterCore {
-  const instance = createHighlighterCoreSync({
-    themes: [cssVariablesTheme],
-    langs: LANGS,
-    engine: regexEngine,
+/**
+ * Load the lazy Shiki runtime chunk (core, JavaScript regex engine, and the
+ * three boot grammars) once and notify subscribers when it is ready.
+ * A failed import clears the in-flight slot so a later call can retry.
+ * @returns the initialized highlighter singleton.
+ */
+export function loadHighlighter(): Promise<HighlighterCore> {
+  if (singleton !== undefined) return Promise.resolve(singleton)
+  pendingSingleton ??= import('./shiki-runtime.ts').then((mod) => {
+    singleton = mod.createHighlighter()
+    loadCount += 1
+    for (const listener of listeners) listener()
+    return singleton
+  }, (error: unknown) => {
+    pendingSingleton = undefined
+    throw error
   })
-  for (const sample of BOOT_GRAMMAR_WARMUPS) {
-    instance.codeToTokens(sample.code, {
-      lang: sample.lang,
-      theme: 'css-variables',
-      tokenizeTimeLimit: 0,
-    })
-  }
-  return instance
+  return pendingSingleton
 }
 
-/** The synchronous highlighter (one instance per document); pre-warmed below, lazy as the fallback. */
-function highlighter(): HighlighterCore {
-  singleton ??= createHighlighter()
-  return singleton
+/** Return the initialized highlighter, or start loading the Shiki runtime chunk once. */
+function ensureHighlighter(): HighlighterCore | undefined {
+  if (singleton !== undefined) return singleton
+  void loadHighlighter().catch((_error) => {
+    // Load failures leave code blocks as plain text; pendingSingleton is already cleared for retry.
+  })
+  return undefined
 }
 
 /** Grammar ids whose lazy import is in flight or done, so it is requested once. */
 const requested = new Set<string>()
 /** Subscribers re-rendered after a lazy grammar registers (React callers). */
 const listeners = new Set<() => void>()
-/** Bumped on each lazy-grammar load; the `useSyncExternalStore` snapshot. */
+/** Bumped on each lazy-grammar or runtime load; the `useSyncExternalStore` snapshot. */
 let loadCount = 0
 
 /**
- * Subscribe to lazy-grammar load completions; `listener` fires after a
- * {@link LAZY_GRAMMARS} grammar finishes registering on the singleton, so a
- * caller that rendered its plain fallback while the grammar loaded can
+ * Subscribe to lazy-grammar load completions; `listener` fires after the Shiki
+ * runtime or a {@link LAZY_GRAMMARS} grammar finishes registering on the
+ * singleton, so a caller that rendered its plain fallback while loading can
  * re-highlight. Uses the `useSyncExternalStore` subscribe signature; pair it with
  * {@link grammarLoadCount} as the snapshot. Returns an unsubscribe function.
- * @param listener - invoked (no args) on each grammar-load completion.
+ * @param listener - invoked (no args) on each runtime/grammar-load completion.
  * @returns a disposer that removes the listener.
  */
 export function subscribeGrammarLoaded(listener: () => void): () => void {
@@ -393,8 +356,8 @@ export function subscribeGrammarLoaded(listener: () => void): () => void {
 
 /**
  * The lazy-grammar load counter — a value that changes on every load, so a
- * `useSyncExternalStore` snapshot re-renders the subscriber when a grammar
- * registers. Opaque: only its identity across renders matters.
+ * `useSyncExternalStore` snapshot re-renders the subscriber when the runtime or
+ * a grammar registers. Opaque: only its identity across renders matters.
  * @returns the current load count.
  */
 export function grammarLoadCount(): number {
@@ -402,37 +365,30 @@ export function grammarLoadCount(): number {
 }
 
 /**
- * Ensure the grammar `resolved` names is registered. A boot grammar (not in
- * {@link LAZY_GRAMMARS}) and an already-loaded lazy grammar report ready
- * synchronously; a lazy grammar not yet loaded starts its import (once) and
- * reports not-ready, so the caller renders plain until a
+ * Ensure the Shiki runtime and the grammar `resolved` names are registered.
+ * Reports not-ready synchronously while either loads, triggering the dynamic
+ * import(s) once so the caller renders plain until a
  * {@link subscribeGrammarLoaded} listener fires.
  * @param resolved - the grammar id an alias resolved to.
- * @returns whether the grammar is registered and ready to tokenize now.
+ * @returns whether the highlighter and grammar are ready to tokenize now.
  */
-function ensureGrammar(resolved: string): boolean {
+function ensureGrammar(resolved: string): HighlighterCore | undefined {
   const load = LAZY_GRAMMARS.get(resolved)
-  // A boot grammar (already registered) has no lazy loader; it is always ready.
-  if (load === undefined) return true
-  if (highlighter().getLoadedLanguages().includes(resolved)) return true
+  const ready = ensureHighlighter()
+  if (load === undefined) return ready
+  if (ready !== undefined && ready.getLoadedLanguages().includes(resolved)) return ready
   if (!requested.has(resolved)) {
     requested.add(resolved)
-    void load().then((mod) => {
-      highlighter().loadLanguageSync(mod.default)
+    void Promise.all([loadHighlighter(), load()]).then(([instance, mod]) => {
+      instance.loadLanguageSync(mod.default)
       loadCount += 1
       for (const listener of listeners) listener()
+    }, (_error) => {
+      // Clear requested so a later render can retry if the runtime or grammar chunk failed to load.
+      requested.delete(resolved)
     })
   }
-  return false
-}
-
-// Warm grammars at idle to avoid blocking plugin startup or the first settled fence. Earlier renders
-// initialize on demand. An unreferenced fallback timer lets Node imports exit.
-if (typeof requestIdleCallback === 'function') {
-  requestIdleCallback(() => { highlighter() })
-} else {
-  const warmupTimer = setTimeout(() => { highlighter() }, 0)
-  ;(warmupTimer as { unref?: () => void }).unref?.()
+  return undefined
 }
 
 /**
@@ -448,8 +404,9 @@ if (typeof requestIdleCallback === 'function') {
 export function highlightToHtml(code: string, lang: string | undefined): string | undefined {
   const resolved = grammarForHint(lang)
   if (resolved === undefined) return undefined
-  if (!ensureGrammar(resolved)) return undefined
-  return highlighter().codeToHtml(code, {
+  const instance = ensureGrammar(resolved)
+  if (instance === undefined) return undefined
+  return instance.codeToHtml(code, {
     lang: resolved, theme: 'css-variables', tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
   })
 }
@@ -544,8 +501,8 @@ export class StreamingHighlightSession {
   }
 
   /** Tokenize `text` with `resolved`, resuming from the cached grammar state when one exists. */
-  private tokenize(resolved: string, text: string): ThemedToken[][] {
-    return highlighter().codeToTokensBase(text, {
+  private tokenize(instance: HighlighterCore, resolved: string, text: string): ThemedToken[][] {
+    return instance.codeToTokensBase(text, {
       lang: resolved,
       theme: 'css-variables',
       tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
@@ -567,7 +524,8 @@ export class StreamingHighlightSession {
     this.lastLang = lang
     this.lastResult = undefined
     const resolved = grammarForHint(lang)
-    if (resolved === undefined || !ensureGrammar(resolved)) {
+    const instance = resolved === undefined ? undefined : ensureGrammar(resolved)
+    if (resolved === undefined || instance === undefined) {
       this.reset(undefined)
       return undefined
     }
@@ -577,15 +535,15 @@ export class StreamingHighlightSession {
     const lastNewline = rest.lastIndexOf('\n')
     if (lastNewline >= 0) {
       const grownEnd = rest[lastNewline - 1] === '\r' ? lastNewline - 1 : lastNewline
-      const tokens = this.tokenize(resolved, rest.slice(0, grownEnd))
+      const tokens = this.tokenize(instance, resolved, rest.slice(0, grownEnd))
       for (const line of tokens) this.spans.push(lineSpans(line))
-      this.state = highlighter().getLastGrammarState(tokens)
+      this.state = instance.getLastGrammarState(tokens)
       this.prefix = code.slice(0, this.prefix.length + lastNewline + 1)
     }
     this.lastFrame = {
       generation: this.generation,
       appended: this.spans.slice(firstNewLine),
-      tail: this.tokenize(resolved, rest.slice(lastNewline + 1)).map(lineSpans),
+      tail: this.tokenize(instance, resolved, rest.slice(lastNewline + 1)).map(lineSpans),
     }
     return this.lastFrame
   }
@@ -642,8 +600,9 @@ export interface StreamingHighlightFrame {
 export function highlightLines(code: string, lang: string | undefined): HighlightSpan[][] | undefined {
   const resolved = grammarForHint(lang)
   if (resolved === undefined) return undefined
-  if (!ensureGrammar(resolved)) return undefined
-  const { tokens } = highlighter().codeToTokens(code, {
+  const instance = ensureGrammar(resolved)
+  if (instance === undefined) return undefined
+  const { tokens } = instance.codeToTokens(code, {
     lang: resolved, theme: 'css-variables', tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
   })
   // shiki tokenizes `a\nb` into two lines; a trailing newline (`a\n`) adds a

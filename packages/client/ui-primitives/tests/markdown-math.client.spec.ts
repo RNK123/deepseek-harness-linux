@@ -1,7 +1,12 @@
 import type { Nodes } from 'mdast'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 import type {} from '../src/client/markdown/math.ts'
 import { parseGfmWithMath } from '../src/client/markdown/parse.ts'
+
+beforeAll(async () => {
+  await loadKatex()
+})
 
 /** Every math node of the settled parse in document order, as `[type, value]`. */
 function formulas(source: string): [string, string][] {

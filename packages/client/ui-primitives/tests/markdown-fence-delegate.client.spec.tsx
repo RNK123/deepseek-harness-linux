@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MarkdownText } from '../src/client/markdown/MarkdownText.tsx'
 import { MarkdownDelegateProvider } from '../src/client/markdown/MarkdownDelegate.tsx'
 import { FenceCodeBlock } from '../src/client/markdown/FenceBlocks.tsx'
 import type { MarkdownDelegateFenceInfo } from '../src/client/markdown/MarkdownDelegate.tsx'
+import { loadHighlighter } from '../src/client/markdown/highlight.ts'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 import { markdownLabels } from './labels.client.ts'
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await Promise.all([loadKatex(), loadHighlighter()])
+})
 
 const FENCE_TS = ['```TS', 'const a = 1', '```'].join('\n')
 const FENCE_PLAIN = ['```', 'plain', '```'].join('\n')

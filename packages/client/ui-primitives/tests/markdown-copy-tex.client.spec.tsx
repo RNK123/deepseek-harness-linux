@@ -3,12 +3,14 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MarkdownText } from './markdown-test-components.tsx'
 import { copyKatexAsTex } from '../src/client/markdown/copy-tex.ts'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 
 // jsdom implements no layout or innerText, so textContent stands in for it here
 // and these specs assert only the TeX fragments; math-rendering.e2e.ts covers
 // the browser's line breaks.
 const nativeInnerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
-beforeAll(() => {
+beforeAll(async () => {
+  await loadKatex()
   Object.defineProperty(HTMLElement.prototype, 'innerText', {
     configurable: true,
     get(this: HTMLElement) { return this.textContent },
