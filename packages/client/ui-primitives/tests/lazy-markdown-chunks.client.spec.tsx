@@ -170,6 +170,6 @@ describe('highlight.ts lazy loading', () => {
     }))
 
     const singleton = await loadHighlighter()
-    expect(singleton.codeToHtml('const x = 1', {})).toBe('<pre class="shiki">highlighted</pre>')
+    expect(singleton.codeToHtml('const x = 1', { lang: 'ts', theme: 'github-light' })).toBe('<pre class="shiki">highlighted</pre>')
   })
 })

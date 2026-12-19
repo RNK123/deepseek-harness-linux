@@ -126,7 +126,6 @@ async function main(): Promise<void> {
       dragReads.set(requestId, abort)
       const task = (async () => {
         try {
-          if (stopping !== undefined) throw new Error('Host stopping')
           const { ctx } = await application
           const resource = await localDragResource(ctx, address, abort.signal)
           await send({ type: 'file-drag-resource', requestId, resource })
@@ -179,9 +178,7 @@ async function main(): Promise<void> {
     authentication.signal.removeEventListener('abort', onAuthenticationEnd)
     authentication.dispose()
   }, 'desktop-host: authentication channel')
-  installOperationDiagnostics(ctx, (record) => {
-    void send({ type: 'plugin-operation', record }).catch(() => undefined)
-  }, 32, runId)
+  installOperationDiagnostics(ctx, record => send({ type: 'plugin-operation', record }).catch(() => undefined), 32, runId)
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
   control.quitInspection = installDesktopQuitInspection(ctx)
   if (receiverPath !== undefined) ctx.provide('desktopFrameReceiver', { path: receiverPath })
