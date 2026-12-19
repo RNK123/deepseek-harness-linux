@@ -315,6 +315,25 @@ describe('chunk registration dependencies', () => {
     await expect(b.system.import(OWNER, '', {})).resolves.toEqual({ runtime: { name: 'client.runtime.js', deps: [] } })
     expect(b.fetched).toEqual([BATCH_URL, entryUrl('next')])
   })
+
+  it('does not let a stale in-flight chunk fetch delete a newer generation factory', async () => {
+    const stale = chunkUrl('client.shared.js')
+    const nextShared = chunkUrl('client.shared.js', 'next')
+    const b = bench({
+      [BATCH_URL]: [loaderEntry()],
+      [stale]: [chunk('client.shared.js')],
+      [nextShared]: [{ chunk: 'client.shared.js', factory: () => ({ name: 'next' }) }],
+    }, { gated: [stale], loadsAfterError: [stale] })
+    const entry = await b.system.import(OWNER, '', {}) as LoaderEntry
+    const staleLoad = entry.load('./client.shared.js')
+    await expect.poll(() => b.gates.has(stale)).toBe(true)
+    b.system.invalidate(OWNER, 'next')
+    const freshLoad = entry.load('./client.shared.js')
+    await expect(freshLoad).resolves.toEqual({ name: 'next' })
+    b.gates.get(stale)?.()
+    await expect(staleLoad).resolves.toEqual({ name: 'next' })
+    expect(b.system.loadCache.get(`${OWNER}/client.shared.js`)?.exports).toEqual({ name: 'next' })
+  })
 })
 
 describe('chunk request validation', () => {
