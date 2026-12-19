@@ -28,6 +28,7 @@ export class AppWebEntry {
   private stopDragRecall: (() => void) | undefined
   private modules: ClientModuleSystem | undefined
   private manifest!: BootManifest
+  private disposed = false
 
   /**
    * Draw the boot page; {@link run} starts the loader.
@@ -49,6 +50,7 @@ export class AppWebEntry {
    * @returns Resolves after application mount or failure reporting.
    */
   async run(onFailure?: (reason: unknown) => void): Promise<void> {
+    if (this.disposed) return
     try {
       // Boot-readiness gate: whichever bootstrap applies the injection table
       // settles this deferred once every row has taken effect — the served
@@ -57,6 +59,7 @@ export class AppWebEntry {
       // row, or rejects it into the failure rendering below. An absent global
       // means no bootstrap owns the document and there is nothing to wait for.
       await (globalThis as { __DSH_BOOT_READY__?: { promise: Promise<void> } }).__DSH_BOOT_READY__?.promise
+      if (this.disposed) return
       const win = globalThis as DshWindow
       const moduleLoader = win.__ModuleLoader__
       if (moduleLoader === undefined) {
@@ -85,15 +88,17 @@ export class AppWebEntry {
       this.ctx = ctx
       this.page.setTotal(this.manifest.plugins.length)
       await prefetching
+      if (this.disposed) return
       await bootClient({
         ctx,
         modules,
         manifest: this.manifest,
         // A failed entry may be optional; only the audit decides whether the boot page reports a failure.
         onEntryState: (name, state) => {
-          if (state !== 'failed') this.page.setState(name, state)
+          if (!this.disposed && state !== 'failed') this.page.setState(name, state)
         },
       })
+      if (this.disposed) return
       // The shell owns the one watcher that keeps Electron's window drag rects in
       // step with the rows that own them (electron#32341), so no chrome row has to
       // know that trap. It installs before the first mount, so the surface the
@@ -101,26 +106,36 @@ export class AppWebEntry {
       this.stopDragRecall = installWindowDragRecall({ document: this.container.ownerDocument })
       await mountClient(ctx, this.container)
     } catch (reason) {
+      await this.cleanupResources()
+      if (this.disposed) return
       console.error(reason)
       if (onFailure !== undefined) onFailure(reason)
       else this.page.fail(reason instanceof Error ? reason.message : String(reason))
     }
   }
 
-  /** Dispose the client plugin tree and whichever page owns the mount point. */
-  async dispose(): Promise<void> {
+  /** Dispose resources created during boot without removing the boot page. */
+  private async cleanupResources(): Promise<void> {
     this.stopDragRecall?.()
     this.stopDragRecall = undefined
     const ctx = this.ctx
     this.ctx = undefined
+    const modules = this.modules
+    this.modules = undefined
     try {
       if (ctx !== undefined) await ctx.fiber.dispose()
     } finally {
-      try {
-        await this.modules?.dispose()
-      } finally {
-        this.page.dispose()
-      }
+      await modules?.dispose()
+    }
+  }
+
+  /** Dispose the client plugin tree and whichever page owns the mount point. */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    try {
+      await this.cleanupResources()
+    } finally {
+      this.page.dispose()
     }
   }
 

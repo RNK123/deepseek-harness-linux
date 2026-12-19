@@ -113,6 +113,7 @@ interface RegisteredFactory {
   factory: ClientBundleRegistration['factory']
   isolation: BootModuleRow['isolation']
   rev: string | undefined
+  generation: number
 }
 
 /**
@@ -272,6 +273,7 @@ export class ClientModuleSystem implements ClientModuleLoader {
       isolation: this.staticIds.has(ownerId) || this.bootstrapIds.has(ownerId) ? NO_ISOLATION
         : this.factories.get(ownerId)?.isolation ?? row?.isolation ?? NO_ISOLATION,
       rev: this.reloadTargets.get(ownerId)?.rev ?? row?.rev,
+      generation: this.generations.get(ownerId) ?? 0,
     }
     this.factories.set(id, registered)
     if (registration.provides !== undefined) {
@@ -360,23 +362,56 @@ export class ClientModuleSystem implements ClientModuleLoader {
    * failed batch costs at most three requests per missing row and never fails
    * the rows that were registered.
    */
+  /**
+   * True when the currently registered factory for `id` belongs to the dropped `generation`
+   * rather than a newer generation whose script has already executed.
+   */
+  private isStaleFactory(
+    ownerId: string,
+    id: string,
+    generation: number,
+    expectedRev: string | undefined,
+    urlForNewGen: (rev: string) => string,
+  ): boolean {
+    const registered = this.factories.get(id)
+    if (registered === undefined) return false
+    if (registered.generation === generation) return true
+    const currentRev = this.factories.get(ownerId)?.rev
+      ?? this.reloadTargets.get(ownerId)?.rev
+      ?? this.graphRows.get(ownerId)?.rev
+    if (currentRev !== undefined && !this.executedBundleUrls.has(urlForNewGen(currentRev))) return true
+    if (expectedRev !== undefined && registered.rev === expectedRev && currentRev !== undefined && currentRev !== expectedRev) {
+      return true
+    }
+    return false
+  }
+
   private async arriveScript(row: BootModuleRow): Promise<void> {
     const { id } = row
     if (row.isolation.script && this.staticIds.has(id)) {
       throw new Error(`client-modules: "${id}" is loaded by the page shell and cannot isolate its scripts`)
     }
     if (this.loadCache.has(id) || this.factories.has(id)) return
+    const generation = this.generations.get(id) ?? 0
     const reload = this.reloadTargets.get(id)
+    const expectedRev = reload?.rev ?? row.rev
     const preferred = reload?.url ?? row.initialUrl
     const fallback = reload === undefined && row.url !== preferred ? row.url : undefined
     const failures: string[] = []
-    const attempt = async (url: string): Promise<'registered' | 'transport-failed' | 'not-registered'> => {
+    const attempt = async (url: string): Promise<'registered' | 'stale' | 'transport-failed' | 'not-registered'> => {
       this.arrivalRow(id)
       try {
         await this.loadShared(url, row)
       } catch (error) {
         failures.push(describeAttempt(url, error))
         return 'transport-failed'
+      }
+      if ((this.generations.get(id) ?? 0) !== generation) {
+        if (this.isStaleFactory(id, id, generation, expectedRev, rev => atRevision(row.url, rev))) {
+          this.factories.delete(id)
+          if (this.loadCache.delete(id)) this.publishModules()
+        }
+        return 'stale'
       }
       if (this.factories.has(id)) return 'registered'
       failures.push(`${url}: loaded without registering "${id}" via __ModuleLoader__.load`)
@@ -397,9 +432,17 @@ export class ClientModuleSystem implements ClientModuleLoader {
       if (outcome === 'transport-failed') outcome = await attempt(preferred)
       // Only a batch URL is remembered: a one-resource URL has no fallback and
       // stays retryable on the next import, as before.
-      if (outcome !== 'registered' && fallback !== undefined) this.failedBundleUrls.add(preferred)
+      if (outcome !== 'registered' && outcome !== 'stale' && fallback !== undefined) this.failedBundleUrls.add(preferred)
+    }
+    if (outcome === 'stale') {
+      await this.arriveScript(this.arrivalRow(id))
+      return
     }
     if (outcome !== 'registered' && fallback !== undefined) outcome = await attempt(fallback)
+    if (outcome === 'stale') {
+      await this.arriveScript(this.arrivalRow(id))
+      return
+    }
     if (outcome !== 'registered') {
       throw new Error(`client-modules: could not load "${id}": ${describeAttempts(failures)}`)
     }
@@ -424,16 +467,18 @@ export class ClientModuleSystem implements ClientModuleLoader {
     if (visited.has(row.id)) return
     visited.add(row.id)
     const next = [...open, row.id]
+    const tasks: Promise<void>[] = []
     for (const request of row.external) {
       const id = this.resolveModuleId(request)
       if (this.loadCache.has(id) || this.factories.has(id) && !this.graphRows.has(id)) continue
       const dependency = this.graphRows.get(id)
-      if (dependency !== undefined) await this.arriveDependency(row.id, dependency, next, visited)
+      if (dependency !== undefined) tasks.push(this.arriveDependency(row.id, dependency, next, visited))
     }
     for (const packageName of row.inject) {
       const dependency = this.graphRows.get(packageName)
-      if (dependency !== undefined) await this.arriveDependency(row.id, dependency, [], visited)
+      if (dependency !== undefined) tasks.push(this.arriveDependency(row.id, dependency, [], visited))
     }
+    if (tasks.length > 0) await settleAll(tasks)
     await this.arrive(this.arrivalRow(row.id))
   }
 
@@ -579,8 +624,10 @@ export class ClientModuleSystem implements ClientModuleLoader {
       const url = chunkUrl(row, fileName, revision)
       await this.loadShared(url, row)
       if ((this.generations.get(ownerId) ?? 0) !== generation) {
-        this.factories.delete(id)
-        if (this.loadCache.delete(id)) this.publishModules()
+        if (this.isStaleFactory(ownerId, id, generation, revision, rev => chunkUrl(row, fileName, rev))) {
+          this.factories.delete(id)
+          if (this.loadCache.delete(id)) this.publishModules()
+        }
         return
       }
       if (!this.factories.has(id)) {

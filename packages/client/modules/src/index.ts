@@ -678,6 +678,8 @@ export class ClientModuleRegistry extends Service {
   private batchResponses = new Map<string, LazyResponse>()
   /** One prior graph generation covers a request racing the HMR recomposition that replaced its URL. */
   private previousBatchResponses = new Map<string, LazyResponse>()
+  private readonly chunkExistsCache = new Map<string, boolean>()
+  private readonly assetPathCache = new Map<string, string | null>()
   private flushQueued = false
   private composed: WebBootGraph
   private readonly syncedConfig: SyncedConfigPublisher
@@ -857,6 +859,8 @@ export class ClientModuleRegistry extends Service {
   }
 
   private compose(): WebBootGraph {
+    this.chunkExistsCache.clear()
+    this.assetPathCache.clear()
     const entries = orderByModuleGraph([...this.table.values()].map(record => record.entry))
     const bootstrap = PARSER_PRELOAD_IDS
       .map(id => this.table.get(id))
@@ -1237,7 +1241,12 @@ export class ClientModuleRegistry extends Service {
     if (request === undefined) return undefined
     const { record, fileName, sourceMap, resourceUrl } = request
     const clientPath = join(dirname(record.meta.clientPath), fileName)
-    if (!existsSync(clientPath)) return undefined
+    let exists = this.chunkExistsCache.get(clientPath)
+    if (exists === undefined) {
+      exists = existsSync(clientPath)
+      if (exists) this.chunkExistsCache.set(clientPath, true)
+    }
+    if (!exists) return undefined
     const sourceMapUrl = chunkMapReference(fileName, record.entry.rev)
     // An on-demand chunk is read asynchronously: a host whose filesystem fetches
     // lazily requested files on first read can serve it without a blocking read.
@@ -1285,14 +1294,20 @@ export class ClientModuleRegistry extends Service {
     body?: Readable
   } {
     if (record === undefined || assetPath === '') return { status: 404 }
-    let file: string
-    try {
-      file = createRequire(record.meta.manifestPath)
-        .resolve(`${record.entry.id}/${PACKAGE_ASSET_SEGMENT}/${decodeURIComponent(assetPath)}`)
-    } catch {
-      // Unresolvable or malformed paths name no asset.
-      return { status: 404 }
+    const cacheKey = `${record.entry.id}\0${record.meta.manifestPath}\0${assetPath}`
+    let file = this.assetPathCache.get(cacheKey)
+    if (file === undefined) {
+      try {
+        file = createRequire(record.meta.manifestPath)
+          .resolve(`${record.entry.id}/${PACKAGE_ASSET_SEGMENT}/${decodeURIComponent(assetPath)}`)
+      } catch {
+        // Unresolvable or malformed paths name no asset.
+        file = null
+      }
+      if (this.assetPathCache.size >= 1024) this.assetPathCache.clear()
+      this.assetPathCache.set(cacheKey, file)
     }
+    if (file === null) return { status: 404 }
     // The resolved file decides the type: Node reads `#` and `?` in the subpath as URL syntax.
     const mediaType = packageAssetMediaType(file)
     if (mediaType === undefined) return { status: 404 }

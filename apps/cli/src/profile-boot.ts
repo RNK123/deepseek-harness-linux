@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh/profile-boot
  */
 
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
@@ -175,6 +175,17 @@ export function initializeProfileFromDefault(
   }
 }
 
+/** Write the empty profile root config only when absent or modified on disk. */
+function ensureProfileRootConfig(profileDir: string): void {
+  const path = join(profileDir, PROFILE_ROOT_FILENAME)
+  try {
+    if (readFileSync(path, 'utf8') === PROFILE_ROOT_CONFIG) return
+  } catch (_missingOrUnreadable) {
+    // Absent or unreadable root config is rewritten below.
+  }
+  writeFileSync(path, PROFILE_ROOT_CONFIG)
+}
+
 /**
  * Load a resolved profile for `name` and (re)write the empty root config. The
  * root is always rewritten: the whole composition is patch layers, and the
@@ -194,7 +205,7 @@ export function prepareProfile(name: string, userLayer = true, fromDefaultProfil
   if (fromDefaultProfile !== undefined) initializeProfileFromDefault(name, fromDefaultProfile)
   const profile = loadProfile(NAME, name, INSTALL_ANCHOR, undefined, { userLayer })
   reportSkippedBundles(NAME, profile)
-  writeFileSync(join(profile.dir, PROFILE_ROOT_FILENAME), PROFILE_ROOT_CONFIG)
+  ensureProfileRootConfig(profile.dir)
   return profile
 }
 
@@ -227,7 +238,7 @@ async function composeProfile(
   resolvedProfile?: ResolvedProfileRuntime,
 ): Promise<ComposedProfile> {
   const profile = resolvedProfile?.profile ?? prepareProfile(name, true, fromDefaultProfile)
-  if (resolvedProfile !== undefined) writeFileSync(join(profile.dir, PROFILE_ROOT_FILENAME), PROFILE_ROOT_CONFIG)
+  if (resolvedProfile !== undefined) ensureProfileRootConfig(profile.dir)
   const resolutionOptions = { installAnchor: resolvedProfile?.installAnchor ?? INSTALL_ANCHOR, profile }
   const resolution = await createRuntimeResolution(resolutionOptions)
   reportBundlePluginWarnings(NAME, resolution)
@@ -285,25 +296,45 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
   // proxy environment on its own, so every profile would otherwise connect directly. Resolving from
   // the launcher's snapshot — not `process.env` — is what lets a proxy declared in a `.env` layer
   // work, which the NODE_USE_ENV_PROXY flag cannot do because Node samples the environment at start.
-  const disposeProxy = await installProxyFromEnvironment(
+  let disposeProxy: (() => void | Promise<void>) | undefined
+  const proxySetup = installProxyFromEnvironment(
     options.environment,
     (message) => { process.stderr.write(`${NAME}: ${message}\n`) },
-  )
+  ).then((release) => {
+    disposeProxy = release
+  })
 
   const app: { current?: Context } = {}
+  let onSigTerm: (() => void) | undefined
+  let onSigInt: (() => void) | undefined
   let disposal: Promise<void> | undefined
   const dispose = (): Promise<void> => disposal ??= (async () => {
+    if (onSigTerm !== undefined) {
+      process.off('SIGTERM', onSigTerm)
+      onSigTerm = undefined
+    }
+    if (onSigInt !== undefined) {
+      process.off('SIGINT', onSigInt)
+      onSigInt = undefined
+    }
+    const releaseProxy = async (): Promise<void> => {
+      await proxySetup.catch((_proxyError: unknown) => {
+        // Proxy setup rejection is already surfaced by the startup Promise.all await.
+      })
+      await disposeProxy?.()
+    }
     const failures: unknown[] = []
-    for (const release of [() => app.current?.fiber.dispose(), disposeProxy]) {
+    for (const release of [() => app.current?.fiber.dispose(), releaseProxy]) {
       try { await release() } catch (error) { failures.push(error) }
     }
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'dsh: profile cleanup failed')
   })()
   try {
-    const composed = await composeProfile(
-      options.profile, options.patchFiles, options.fromDefaultProfile, options.resolvedProfile,
-    )
+    const [, composed] = await Promise.all([
+      proxySetup,
+      composeProfile(options.profile, options.patchFiles, options.fromDefaultProfile, options.resolvedProfile),
+    ])
     const appReady = createAppReady()
     const shutdown = createProcessShutdown(dispose)
     const signalShutdown = new AbortController()
@@ -316,8 +347,10 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     // SIGTERM is a supervisor's ordinary stop request and exits 0 on every
     // surface — the launcher does not know whether the app considered its work
     // complete; SIGINT is a user interrupt and reports 130.
-    process.on('SIGTERM', () => { interrupt(0) })
-    process.on('SIGINT', () => { interrupt(130) })
+    onSigTerm = (): void => { interrupt(0) }
+    onSigInt = (): void => { interrupt(130) }
+    process.on('SIGTERM', onSigTerm)
+    process.on('SIGINT', onSigInt)
     installFailLoud(NAME, process, async () => {
       await app.current?.fiber.dispose()
     })
