@@ -341,3 +341,59 @@ it('draws the shared boot page before Host injections and resumes without replac
     vi.unstubAllGlobals()
   }
 })
+
+it('cancels run() and does not mount when disposed while waiting on __DSH_BOOT_READY__', async () => {
+  const gate = Promise.withResolvers<undefined>()
+  vi.stubGlobal('__DSH_BOOT_READY__', gate)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const create = vi.fn()
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const entry = new AppWebEntry(container)
+  const boot = entry.run()
+  try {
+    await entry.dispose()
+    gate.resolve(undefined)
+    await boot
+    expect(create).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-dsh-boot]')).toBeNull()
+  } finally {
+    gate.resolve(undefined)
+    await boot
+    vi.unstubAllGlobals()
+  }
+})
+
+it('cleans up partial modules and context when bootClient fails', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const container = document.createElement('div')
+  document.body.append(container)
+  const target = installFacade()
+  const baseCreate = target.create
+  const disposeModules = vi.fn(async () => {})
+  target.create = (options) => {
+    const system = baseCreate(options)
+    const originalDispose = system.dispose.bind(system)
+    system.dispose = async () => {
+      disposeModules()
+      await originalDispose()
+    }
+    return system
+  }
+  win.__DSH_BOOT__ = {
+    rev: 'graph',
+    entries: [{ id: REQUIRED_ID, url: '/broken.js', rev: '1' }],
+    batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: [REQUIRED_ID] }],
+  }
+  const entry = new AppWebEntry(container, {
+    loadBundle: async () => {
+      target.load({ id: REQUIRED_ID, factory: () => ({ apply() { throw new Error('boom') } }) })
+    },
+  })
+  await entry.run()
+  expect(disposeModules).toHaveBeenCalledOnce()
+  expect(container.textContent).toContain('Failed to load plugins')
+  await entry.dispose()
+  expect(disposeModules).toHaveBeenCalledOnce()
+})

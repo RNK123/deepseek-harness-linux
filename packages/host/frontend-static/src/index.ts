@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -47,6 +47,15 @@ const MIME: Record<string, string> = {
   '.gz': 'application/gzip',
 }
 
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+const HASHED_ASSET_PATH = /^\/assets\/.+-[A-Za-z0-9_-]{6,}\.[^/]+$/
+
+interface CachedEtag {
+  size: number
+  mtimeMs: number
+  etag: string
+}
+
 const STATIC_MISS_CODES: ReadonlySet<string | undefined> = new Set([
   'ENOENT',
   'EISDIR',
@@ -79,9 +88,11 @@ function bytesBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
  */
 async function serveStatic(
   request: Request, distRoot: string, distIndex: string,
+  etagCache: Map<string, CachedEtag>,
   renderIndex?: (html: string) => string,
 ): Promise<Response> {
-  const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
+  const pathname = decodeURIComponent(new URL(request.url).pathname)
+  const target = resolve(normalize(join(distRoot, pathname)))
   // Traversal rejection: the target must be distRoot itself (`/`) or stay under
   // it. `sep`, not '/': resolve() emits backslash paths on Windows, where a '/'
   // suffix would reject every legitimate subpath as traversal.
@@ -95,11 +106,25 @@ async function serveStatic(
       body = renderIndex(html)
       headers = { 'content-type': HTML_MIME }
     } else {
-      body = await readFile(target)
-      // Weak: gzip changes the transferred bytes.
-      const cache = { 'cache-control': 'no-cache', etag: `W/"${createHash('sha1').update(body).digest('base64url')}"` }
-      if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
-      headers = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache }
+      const info = await stat(target)
+      if (!info.isFile()) return new Response(null, { status: 404 })
+      const cacheControl = HASHED_ASSET_PATH.test(pathname) ? IMMUTABLE_CACHE : 'no-cache'
+      const cached = etagCache.get(target)
+      if (cached !== undefined && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+        const cache = { 'cache-control': cacheControl, etag: cached.etag }
+        if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
+        headers = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache }
+        if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
+        body = await readFile(target)
+      } else {
+        body = await readFile(target)
+        // Weak: gzip changes the transferred bytes.
+        const etag = `W/"${createHash('sha1').update(body).digest('base64url')}"`
+        etagCache.set(target, { size: info.size, mtimeMs: info.mtimeMs, etag })
+        const cache = { 'cache-control': cacheControl, etag }
+        if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
+        headers = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache }
+      }
     }
   } catch (error) {
     // Only absent or non-file targets are 404; other filesystem failures reach
@@ -119,6 +144,7 @@ async function serveStatic(
 export function apply(ctx: Context, config: Config): void {
   const distIndex = config.distIndex
   const distRoot = dirname(distIndex)
+  const etagCache = new Map<string, CachedEtag>()
   ctx.effect(() => ctx.webServer.registerFallback({
     auth: (request) => {
       const target = resolve(normalize(join(distRoot, decodeURIComponent(request.url.pathname))))
@@ -127,7 +153,7 @@ export function apply(ctx: Context, config: Config): void {
     resource: (request, peer) => {
       request.signal.throwIfAborted()
       const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
-      if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex)
+      if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex, etagCache)
       // WebServer admits every index request before invoking this resource.
       const pagePeer = peer as PeerScope
       const render = (html: string): string => {
@@ -136,7 +162,7 @@ export function apply(ctx: Context, config: Config): void {
         return ctx.webServer.renderIndex(html, pagePeer)
           .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
       }
-      return serveStatic(request, distRoot, distIndex, render)
+      return serveStatic(request, distRoot, distIndex, etagCache, render)
     },
   }), 'frontend-static: fallback seat')
 }

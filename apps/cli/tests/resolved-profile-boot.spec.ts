@@ -178,6 +178,88 @@ describe('runProfile with an application-owned profile', () => {
       process.exitCode = oldExitCode
     }
   })
+
+  it('removes SIGTERM and SIGINT listeners on shutdown', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-profile-signals-'))
+    homes.push(home)
+    mkdirSync(join(home, 'runtime'))
+    writeFileSync(join(home, 'runtime/package.json'), '{"name":"test-runtime","version":"1.0.0"}')
+    writeFileSync(join(home, 'package.json'), '{"name":"test-bundle","version":"1.0.0"}')
+    vi.stubEnv('DSH_HOME', home)
+    const onSpy = vi.spyOn(process, 'on').mockReturnValue(process)
+    const offSpy = vi.spyOn(process, 'off').mockReturnValue(process)
+    const ctx = new Context()
+    ctx.provide('loader', { create: vi.fn() })
+    ctx.provide('hmr', {})
+    vi.mocked(installProxyFromEnvironment).mockResolvedValue(async () => {})
+    vi.mocked(boot).mockImplementation(async (_name, _root, _patches, setup) => {
+      await setup?.(ctx)
+      return ctx
+    })
+    const profile: Profile = {
+      skippedBundles: [], name: 'desktop', dir: home, patchPath: join(home, 'cordis.patch.yml'), patches: [], layers: [],
+    }
+    const oldExitCode = process.exitCode
+    try {
+      const { shutdown } = await runProfile({
+        environment: createLaunchEnvironmentSnapshot([]), profile: 'desktop', patchFiles: [], args: [],
+        resolvedProfile: { profile, installAnchor: join(home, 'runtime/package.json') },
+      })
+      const sigtermCall = onSpy.mock.calls.find(([event]) => event === 'SIGTERM')
+      const sigintCall = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
+      expect(sigtermCall).toBeDefined()
+      expect(sigintCall).toBeDefined()
+      await shutdown.shutdown(0)
+      expect(offSpy).toHaveBeenCalledWith('SIGTERM', sigtermCall![1])
+      expect(offSpy).toHaveBeenCalledWith('SIGINT', sigintCall![1])
+    } finally {
+      await ctx.fiber.dispose()
+      process.exitCode = oldExitCode
+    }
+  })
+
+  it('skips rewriting cordis.yml when its contents already match', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-profile-root-noop-'))
+    homes.push(home)
+    mkdirSync(join(home, 'runtime'))
+    writeFileSync(join(home, 'runtime/package.json'), '{"name":"test-runtime","version":"1.0.0"}')
+    writeFileSync(join(home, 'package.json'), '{"name":"test-bundle","version":"1.0.0"}')
+    vi.stubEnv('DSH_HOME', home)
+    vi.spyOn(process, 'on').mockReturnValue(process)
+    vi.spyOn(process, 'off').mockReturnValue(process)
+    const ctx = new Context()
+    ctx.provide('loader', { create: vi.fn() })
+    ctx.provide('hmr', {})
+    vi.mocked(installProxyFromEnvironment).mockResolvedValue(async () => {})
+    vi.mocked(boot).mockImplementation(async (_name, _root, _patches, setup) => {
+      await setup?.(ctx)
+      return ctx
+    })
+    const profile: Profile = {
+      skippedBundles: [], name: 'desktop', dir: home, patchPath: join(home, 'cordis.patch.yml'), patches: [], layers: [],
+    }
+    const oldExitCode = process.exitCode
+    try {
+      const first = await runProfile({
+        environment: createLaunchEnvironmentSnapshot([]), profile: 'desktop', patchFiles: [], args: [],
+        resolvedProfile: { profile, installAnchor: join(home, 'runtime/package.json') },
+      })
+      await first.shutdown.shutdown(0)
+      const rootPath = join(home, 'cordis.yml')
+      const before = lstatSync(rootPath)
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
+      const second = await runProfile({
+        environment: createLaunchEnvironmentSnapshot([]), profile: 'desktop', patchFiles: [], args: [],
+        resolvedProfile: { profile, installAnchor: join(home, 'runtime/package.json') },
+      })
+      await second.shutdown.shutdown(0)
+      const after = lstatSync(rootPath)
+      expect(after.mtimeMs).toBe(before.mtimeMs)
+    } finally {
+      await ctx.fiber.dispose()
+      process.exitCode = oldExitCode
+    }
+  })
 })
 
 describe('profile User-Agent suffix', () => {

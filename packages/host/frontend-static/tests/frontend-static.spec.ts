@@ -418,4 +418,31 @@ describe('real Loader composition', () => {
     const index = await loaded.webServer.readResource(new Request(`${base}/`), reader)
     expect([index.status, index.headers.get('cache-control'), index.headers.get('etag')]).toEqual([200, null, null])
   })
+
+  it('serves hashed /assets/* files with immutable cache-control and caches ETags across 304/HEAD', { timeout: 60_000 }, async () => {
+    const loaded = await loadComposition()
+    const assetsDir = join(root!, 'dist', 'assets')
+    await mkdir(assetsDir)
+    const hashedFile = join(assetsDir, 'index-Ab12Cd34.js')
+    await writeFile(hashedFile, 'console.log("hashed")')
+    const base = `http://127.0.0.1:${String(loaded.webServer.port)}`
+
+    const first = await fetch(`${base}/assets/index-Ab12Cd34.js`)
+    expect(first.status).toBe(200)
+    expect(first.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    const etag = first.headers.get('etag')
+    expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/)
+    expect(await first.text()).toBe('console.log("hashed")')
+
+    const revalidated = await fetch(`${base}/assets/index-Ab12Cd34.js`, { headers: { 'if-none-match': etag! } })
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(revalidated.headers.get('etag')).toBe(etag)
+
+    const head = await fetch(`${base}/assets/index-Ab12Cd34.js`, { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(head.headers.get('etag')).toBe(etag)
+    expect(await head.text()).toBe('')
+  })
 })
