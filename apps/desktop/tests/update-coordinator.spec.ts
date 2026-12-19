@@ -452,8 +452,8 @@ it('does not diagnose a filesystem cause from error wording alone', async () => 
 
 describe('assertWritableAppImageTarget', () => {
   it('ignores non-linux platforms and missing APPIMAGE', () => {
-    expect(() => assertWritableAppImageTarget({ APPIMAGE: '/opt/deepseek-harness/app.AppImage' }, 'darwin')).not.toThrow()
-    expect(() => assertWritableAppImageTarget({}, 'linux')).not.toThrow()
+    expect(() => { assertWritableAppImageTarget({ APPIMAGE: '/opt/deepseek-harness/app.AppImage' }, 'darwin') }).not.toThrow()
+    expect(() => { assertWritableAppImageTarget({}, 'linux') }).not.toThrow()
   })
 
   it('rejects a non-writable Linux AppImage directory with EACCES and package-manager guidance', () => {
@@ -470,6 +470,6 @@ describe('assertWritableAppImageTarget', () => {
   })
 
   it('accepts a writable Linux AppImage directory', () => {
-    expect(() => assertWritableAppImageTarget({ APPIMAGE: '/tmp/deepseek-harness.AppImage' }, 'linux')).not.toThrow()
+    expect(() => { assertWritableAppImageTarget({ APPIMAGE: '/tmp/deepseek-harness.AppImage' }, 'linux') }).not.toThrow()
   })
 })

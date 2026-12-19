@@ -18,7 +18,7 @@ const LAUNCHER_OWNED_PREFIXES = ['DSH_', 'ELECTRON_'] as const
 
 /** Validated login-shell read settings. */
 export interface DesktopLoginShellConfig {
-  /** Deadline for each candidate shell, in milliseconds. */
+  /** Total deadline across candidate shells, in milliseconds. */
   readonly timeoutMs: number
 }
 
@@ -52,7 +52,7 @@ export interface DesktopLoginShellReadOptions {
 /**
  * Resolve login-shell read settings.
  * @param env - Desktop process environment.
- * @returns Validated per-candidate deadline; `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS` defaults to 10000.
+ * @returns Validated total deadline across candidate shells; `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS` defaults to 10000.
  */
 export function resolveDesktopLoginShellConfig(env: NodeJS.ProcessEnv): DesktopLoginShellConfig {
   return { timeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS', 10_000) }
@@ -131,10 +131,10 @@ function readShell(
       // shell exits, so the read completes at the closing delimiter rather than at `close`.
       if (markers >= 2) finish(output())
     }
+    let settled = false
     const killGroup = (): void => {
-      // An asynchronous spawn failure settles through the error listener before a timer or abort
-      // listener can run, so the pid is present here.
-      const group = -(child.pid as number)
+      if (child.pid === undefined) return
+      const group = -child.pid
       try { process.kill(group, 'SIGKILL') } catch (_error) { /* The group already exited. */ }
     }
     // Members that left the process group can keep stdout open after SIGKILL, so a stopped read
@@ -143,6 +143,8 @@ function readShell(
     const onAbort = (): void => { stop('aborted') }
     const timer = setTimeout(() => { stop('timeout') }, timeoutMs)
     function finish(result: Record<string, string> | string): void {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       // Keep draining so rc-started children that write to stdout do not fail with EPIPE.
@@ -175,11 +177,17 @@ export async function readDesktopLoginShellEnvironment(
   const { platform = process.platform, shells = loginShellCandidates(), signal } = options
   if (platform === 'win32') return { environment: base, failures: [] }
   const failures: DesktopLoginShellFailure[] = []
+  const deadline = Date.now() + config.timeoutMs
   for (const shell of shells) {
-    const result = await readShell(shell, base, homedir(), config.timeoutMs, signal)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      failures.push({ shell, reason: 'timeout' })
+      break
+    }
+    const result = await readShell(shell, base, homedir(), remaining, signal)
     if (typeof result !== 'string') return { environment: mergeLoginShellEnvironment(base, result), failures }
     failures.push({ shell, reason: result })
-    if (result === 'aborted') break
+    if (result === 'aborted' || result === 'timeout') break
   }
   return { environment: base, failures }
 }

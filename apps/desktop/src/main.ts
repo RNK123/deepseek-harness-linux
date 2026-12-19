@@ -397,7 +397,10 @@ async function main(): Promise<void> {
     ? developmentPrimaryRuntime()
     : join(process.resourcesPath, 'runtime', 'primary-runtime')
   const activeProject = paths.profile
-  const manager = new DesktopProjectManager(paths, resources)
+  let cachedRuntime: ReturnType<typeof readDesktopRuntime> | undefined
+  const readCachedDesktopRuntime = (root: string): ReturnType<typeof readDesktopRuntime> =>
+    cachedRuntime ??= readDesktopRuntime(root)
+  const manager = new DesktopProjectManager(paths, resources, readCachedDesktopRuntime)
   // Dock and Finder launches inherit only launchd's environment; every Host shares one login-shell read.
   const loginShellRead = new AbortController()
   // The probe runs in its own process group, which outlives Desktop unless the read is aborted.
@@ -575,9 +578,13 @@ async function main(): Promise<void> {
           .catch((error: unknown) => { console.error('desktop: legacy Host cookie cleanup failed', error) })
         if (ready.injections === undefined) throw new Error('Desktop Host did not provide boot injections')
         injections = ready.injections
-        welcomeBackend = connectDesktopWelcome(ready.url, cookie)
-        analyticsEnabled = await welcomeBackend.analyticsEnabled().catch(() => false)
-        if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }
+        const currentWelcome = connectDesktopWelcome(ready.url, cookie)
+        welcomeBackend = currentWelcome
+        void currentWelcome.analyticsEnabled().catch(() => false).then((enabled) => {
+          if (welcomeBackend !== currentWelcome || quitting) return
+          analyticsEnabled = enabled
+          if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }
+        })
         stopAccount?.()
         const accountBackend = welcomeBackend.account
         stopAccount = accountBackend.watch((state) => {
@@ -741,7 +748,7 @@ async function main(): Promise<void> {
   const updateChannel = initialChannel.kind === 'ready' ? initialChannel.channel : 'stable'
   let cachedBundledDshVersion: string | undefined
   const readBundledDshVersion = (): string =>
-    cachedBundledDshVersion ??= app.isPackaged ? readDesktopRuntime(resources.dsh).release.version : app.getVersion()
+    cachedBundledDshVersion ??= app.isPackaged ? readCachedDesktopRuntime(resources.dsh).release.version : app.getVersion()
   const updates = new DesktopUpdateCoordinator(
     publishUpdate,
     async () => {
@@ -1697,10 +1704,10 @@ async function main(): Promise<void> {
       if (app.isPackaged && state.error === 'authentication-required' && !isQuitting()) queuePolicyAuthentication()
     }).catch((error: unknown) => { console.error(error) })
   }
-  automaticCheck()
   await reconcileBackend().catch(() => undefined)
   // Window lifecycle callbacks run while backend startup is pending.
   if (isQuitting()) return
+  automaticCheck()
   const window = currentMainWindow()
   if (window !== undefined && development && process.env.DSH_DESKTOP_OPEN_DEVTOOLS !== '0') {
     window.webContents.openDevTools({ mode: 'detach' })

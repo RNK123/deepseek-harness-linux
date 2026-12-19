@@ -96,8 +96,11 @@ export function connectDesktopWelcome(
     return 'system'
   }
   const read = async (): Promise<WelcomeState> => {
-    const { settings, ref } = await settingsAndReference()
-    const providers = await invoke({ namespace: 'llm', method: 'listConfigurableProviders', args: {} })
+    const [{ settings, ref }, providers, accountState] = await Promise.all([
+      settingsAndReference(),
+      invoke({ namespace: 'llm', method: 'listConfigurableProviders', args: {} }),
+      account.state(),
+    ])
     if (!Array.isArray(providers)) throw new Error('desktop welcome: invalid provider directory')
     const namespaces = settings.namespaces
     const refs = providers.flatMap((provider: unknown) => {
@@ -113,16 +116,20 @@ export function connectDesktopWelcome(
       return record(value) && typeof value.apiKeyEnv === 'string' ? [value.apiKeyEnv] : []
     })
     const unique = [...new Set([...(ref === undefined ? [] : [ref]), ...refs])]
-    const states: Record<string, unknown> = {}
+    const batchRequests: Promise<unknown>[] = []
     // credentials.describe accepts at most 64 references per request.
     for (let offset = 0; offset < unique.length; offset += 64) {
-      const batch = await invoke({ namespace: 'credentials', method: 'describe', args: { refs: unique.slice(offset, offset + 64) } })
+      batchRequests.push(invoke({ namespace: 'credentials', method: 'describe', args: { refs: unique.slice(offset, offset + 64) } }))
+    }
+    const batches = await Promise.all(batchRequests)
+    const states: Record<string, unknown> = {}
+    for (const batch of batches) {
       if (!record(batch)) throw new Error('desktop welcome: invalid credential metadata')
       Object.assign(states, batch)
     }
     if (ref !== undefined && !record(states[ref])) throw new Error('desktop welcome: missing credential metadata')
     return {
-      loggedIn: (await account.state()).status === 'credential-stored',
+      loggedIn: accountState.status === 'credential-stored',
       hasApiKey: Object.values(states).some(value => record(value) && value.configured === true),
       writable: ref !== undefined && record(states[ref]) && states[ref].writable === true,
       localePreference: localePreference(namespaces),

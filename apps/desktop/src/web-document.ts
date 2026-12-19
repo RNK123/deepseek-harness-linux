@@ -28,11 +28,16 @@ export async function serveWebDocument(request: Request, root: string): Promise<
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Response(null, { status: 404 })
     throw error
   }
-  const content = pathname === '/' || pathname === '/index.html'
+  const isIndex = pathname === '/' || pathname === '/index.html'
+  const content = isIndex
     ? body.toString().replace('<head>', '<head>' + BOOT) : new Uint8Array(body)
-  return new Response(request.method === 'HEAD' ? null : content, {
-    headers: { 'content-type': MIME[extname(target)] ?? 'application/octet-stream' },
-  })
+  const headers: Record<string, string> = {
+    'content-type': MIME[extname(target)] ?? 'application/octet-stream',
+  }
+  if (!isIndex && pathname.startsWith('/assets/')) {
+    headers['cache-control'] = 'public, max-age=31536000, immutable'
+  }
+  return new Response(request.method === 'HEAD' ? null : content, { headers })
 }
 
 /** Cookie store operations used to remove legacy Host authentication cookies. */
