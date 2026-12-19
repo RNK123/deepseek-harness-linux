@@ -26,9 +26,32 @@ def main() -> None:
 
     path = Path("packaging/arch/PKGBUILD")
     text = path.read_text(encoding="utf-8")
+
+    old_version_match = re.search(r"^_version=(.*)$", text, flags=re.M)
+    old_pkgrel_match = re.search(r"^pkgrel=([0-9]+)$", text, flags=re.M)
+    old_sums_match = re.search(
+        r"^sha256sums=\(\n  '([0-9a-f]{64}|SKIP)'\n  '([0-9a-f]{64}|SKIP)'\n\)$",
+        text,
+        flags=re.M,
+    )
+    if not old_version_match or not old_pkgrel_match or not old_sums_match:
+        raise SystemExit("refresh-arch-hashes: failed to read existing metadata in packaging/arch/PKGBUILD")
+
+    old_version = old_version_match.group(1)
+    old_pkgrel = int(old_pkgrel_match.group(1))
+    old_icon_hash, old_x64_hash = old_sums_match.group(1), old_sums_match.group(2)
+
+    if old_version != version:
+        new_pkgrel = 1
+    elif old_icon_hash != icon_hash or old_x64_hash != x64:
+        new_pkgrel = old_pkgrel + 1
+    else:
+        new_pkgrel = old_pkgrel
+
     text = replace_once(text, r"^_version=.*$", f"_version={version}", "_version")
     text = replace_once(text, r"^_tag=.*$", "_tag=v${_version}", "_tag")
     text = replace_once(text, r"^pkgver=.*$", f"pkgver={pkgver}", "pkgver")
+    text = replace_once(text, r"^pkgrel=.*$", f"pkgrel={new_pkgrel}", "pkgrel")
     text = replace_once(
         text,
         r"^sha256sums=\(\n  '(?:[0-9a-f]{64}|SKIP)'\n  '(?:[0-9a-f]{64}|SKIP)'\n\)$",
