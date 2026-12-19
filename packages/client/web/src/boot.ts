@@ -59,7 +59,7 @@ export class AppWebEntry {
       // row, or rejects it into the failure rendering below. An absent global
       // means no bootstrap owns the document and there is nothing to wait for.
       await (globalThis as { __DSH_BOOT_READY__?: { promise: Promise<void> } }).__DSH_BOOT_READY__?.promise
-      if (this.disposed) return
+      if (this.isDisposed()) return
       const win = globalThis as DshWindow
       const moduleLoader = win.__ModuleLoader__
       if (moduleLoader === undefined) {
@@ -88,7 +88,7 @@ export class AppWebEntry {
       this.ctx = ctx
       this.page.setTotal(this.manifest.plugins.length)
       await prefetching
-      if (this.disposed) return
+      if (this.isDisposed()) return
       await bootClient({
         ctx,
         modules,
@@ -98,7 +98,7 @@ export class AppWebEntry {
           if (!this.disposed && state !== 'failed') this.page.setState(name, state)
         },
       })
-      if (this.disposed) return
+      if (this.isDisposed()) return
       // The shell owns the one watcher that keeps Electron's window drag rects in
       // step with the rows that own them (electron#32341), so no chrome row has to
       // know that trap. It installs before the first mount, so the surface the
@@ -107,11 +107,16 @@ export class AppWebEntry {
       await mountClient(ctx, this.container)
     } catch (reason) {
       await this.cleanupResources()
-      if (this.disposed) return
+      if (this.isDisposed()) return
       console.error(reason)
       if (onFailure !== undefined) onFailure(reason)
       else this.page.fail(reason instanceof Error ? reason.message : String(reason))
     }
+  }
+
+  /** Report whether disposal has started (avoids narrowing across awaits). */
+  private isDisposed(): boolean {
+    return this.disposed
   }
 
   /** Dispose resources created during boot without removing the boot page. */

@@ -370,13 +370,13 @@ it('cleans up partial modules and context when bootClient fails', async () => {
   const container = document.createElement('div')
   document.body.append(container)
   const target = installFacade()
-  const baseCreate = target.create
+  const baseCreate = target.create.bind(target)
   const disposeModules = vi.fn(async () => {})
   target.create = (options) => {
     const system = baseCreate(options)
     const originalDispose = system.dispose.bind(system)
     system.dispose = async () => {
-      disposeModules()
+      await disposeModules()
       await originalDispose()
     }
     return system
