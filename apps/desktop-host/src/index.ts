@@ -102,6 +102,10 @@ async function main(): Promise<void> {
       if (!('requestId' in message) || typeof message.requestId !== 'number' || !Number.isSafeInteger(message.requestId)
         || !('address' in message) || typeof message.address !== 'string') return
       const { requestId, address } = message
+      if (stopping !== undefined) {
+        void send({ type: 'file-drag-resource', requestId, resource: null, error: 'File drag resource unavailable' }).catch(() => undefined)
+        return
+      }
       const abort = new AbortController()
       dragReads.set(requestId, abort)
       const task = (async () => {
@@ -152,6 +156,8 @@ async function main(): Promise<void> {
   authentication.signal.addEventListener('abort', onAuthenticationEnd, { once: true })
   if (authentication.signal.aborted) onAuthenticationEnd()
   process.once('disconnect', () => { void stop() })
+  process.once('SIGTERM', () => { void stop() })
+  process.once('SIGINT', () => { void stop() })
   const { ctx } = await application
   const canPublish = (): boolean => stopping === undefined && process.connected && !authentication.signal.aborted
   if (!canPublish()) return
@@ -159,15 +165,19 @@ async function main(): Promise<void> {
     authentication.signal.removeEventListener('abort', onAuthenticationEnd)
     authentication.dispose()
   }, 'desktop-host: authentication channel')
-  installOperationDiagnostics(ctx, record => send({ type: 'plugin-operation', record }), 32, runId)
+  installOperationDiagnostics(ctx, (record) => {
+    void send({ type: 'plugin-operation', record }).catch(() => undefined)
+  }, 32, runId)
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
   control.quitInspection = installDesktopQuitInspection(ctx)
   if (receiverPath !== undefined) ctx.provide('desktopFrameReceiver', { path: receiverPath })
-  await ctx.plugin(sharedTexture)
+  await Promise.all([
+    ctx.plugin(sharedTexture),
+    ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await(),
+  ])
   installPlatformSessionPublisher(ctx, (session) => {
     if (process.connected) process.send?.({ type: 'platform-session', session })
   })
-  await ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await()
   if (!canPublish()) return
   const admission = ctx.connection.authentication.authenticate({
     headers: { cookie: `dsh-desktop-session=${secret}` },
