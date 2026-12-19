@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { CodeBlock as LocalizedCodeBlock } from '../src/client/markdown/CodeBlock.tsx'
+import { loadHighlighter } from '../src/client/markdown/highlight.ts'
 import { diffBlockLabels, markdownLabels } from './labels.client.ts'
 
 function CodeBlock(props: Omit<ComponentProps<typeof LocalizedCodeBlock>, 'copyLabel' | 'copiedLabel'>) {
@@ -11,6 +12,10 @@ function CodeBlock(props: Omit<ComponentProps<typeof LocalizedCodeBlock>, 'copyL
 }
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await loadHighlighter()
+})
 
 /** The fence's rendered row elements, in source order. */
 function rows(container: HTMLElement): HTMLElement[] {

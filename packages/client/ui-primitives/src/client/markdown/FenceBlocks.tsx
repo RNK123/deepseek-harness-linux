@@ -1,7 +1,8 @@
 /** Fence presets: the code and math blocks a Markdown document renders for one fence. */
+import { useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { CodeBlock } from './CodeBlock.tsx'
-import { renderTexToReact } from './katex.tsx'
+import { katexLoadCount, renderTexToReact, subscribeKatexLoaded } from './katex.tsx'
 import type { MarkdownCodeLabels } from './render.tsx'
 
 /** Inputs of {@link FenceCodeBlock}. */
@@ -46,6 +47,7 @@ export function FenceCodeBlock({ lang, code, streaming, labels, diff }: FenceCod
  * @returns the typeset formula.
  */
 export function FenceMathBlock({ code }: { code: string }): ReactNode {
+  useSyncExternalStore(subscribeKatexLoaded, katexLoadCount, katexLoadCount)
   // rehype-katex parity: its text extraction saw the code block's trailing newline.
   return <>{renderTexToReact(`${code}\n`, true)}</>
 }

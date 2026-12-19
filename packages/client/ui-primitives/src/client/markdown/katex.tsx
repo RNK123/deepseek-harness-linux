@@ -1,106 +1,93 @@
 /**
- * Parses only KaTeX output through DOMParser to preserve SVG and MathML attributes. Retry strict failures
- * in permissive mode before rendering an error. React 18 creates the assistive MathML elements in the HTML
- * namespace.
+ * Lazy-loaded KaTeX bridge. The full KaTeX implementation and `katex.min.css`
+ * live in `katex-runtime.tsx` and split into a separate dynamic chunk, loaded
+ * on demand the first time a document checks or renders a math expression.
+ * Callers render plain literal text until the chunk resolves, then re-render
+ * via {@link subscribeKatexLoaded} and {@link katexLoadCount}.
  * @see [Rendering agent output](../../../README.md#rendering-agent-output)
  */
 
-import { createElement } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
-import katex from 'katex'
-import type { KatexOptions } from 'katex'
+import type { ReactNode } from 'react'
 
-/** KaTeX's parse-only entry, which its typings omit. */
-interface ParsingKatex {
-  /** Parse TeX source to a syntax tree, throwing KaTeX's `ParseError` for source that does not parse. */
-  __parse(tex: string, options: KatexOptions): object
-}
+/** Loaded KaTeX runtime module. */
+export type KatexRuntime = typeof import('./katex-runtime.tsx')
 
-/** The KaTeX module including that entry. */
-const parsingKatex = katex as typeof katex & ParsingKatex
+let runtime: KatexRuntime | undefined
+let pendingLoad: Promise<KatexRuntime> | undefined
+const listeners = new Set<() => void>()
+let loadCount = 0
 
 /**
- * Convert one inline `style` attribute string into React's style object.
- * KaTeX emits only plain kebab-case declarations (no custom properties and no
- * nameless declarations), so camel-casing the property is the whole mapping.
+ * Subscribe to KaTeX runtime load completions. Uses the `useSyncExternalStore`
+ * subscribe signature; pair it with {@link katexLoadCount} as the snapshot.
+ * @param listener - invoked (no args) after the KaTeX chunk finishes loading.
+ * @returns a disposer that removes the listener.
  */
-function styleObject(css: string): CSSProperties {
-  const style: Record<string, string> = {}
-  for (const declaration of css.split(';')) {
-    const colon = declaration.indexOf(':')
-    if (colon === -1) continue
-    const name = declaration.slice(0, colon).trim()
-    const key = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())
-    style[key] = declaration.slice(colon + 1).trim()
-  }
-  return style
+export function subscribeKatexLoaded(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
 }
 
-/** Map one parsed DOM node onto a React element (text nodes pass through). */
-function domToReact(node: ChildNode, key: number): ReactNode {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent
-  /* v8 ignore next 2 -- KaTeX output holds only elements and text; other
-     node kinds cannot appear in its serialized vocabulary. */
-  if (node.nodeType !== Node.ELEMENT_NODE) return null
-  const element = node as Element
-  const props: Record<string, unknown> = { key }
-  for (const attribute of element.attributes) {
-    if (attribute.name === 'class') props['className'] = attribute.value
-    else if (attribute.name === 'style') props['style'] = styleObject(attribute.value)
-    else props[attribute.name] = attribute.value
-  }
-  const children = [...element.childNodes].map(domToReact)
-  return children.length === 0
-    ? createElement(element.localName, props)
-    : createElement(element.localName, props, ...children)
+/**
+ * The KaTeX load counter — changes when the lazy runtime finishes loading so a
+ * `useSyncExternalStore` subscriber re-renders with typeset math.
+ * @returns the current load count.
+ */
+export function katexLoadCount(): number {
+  return loadCount
+}
+
+/**
+ * Load the KaTeX runtime chunk once and notify subscribers when it resolves.
+ * A failed import clears the in-flight slot so a later call can retry.
+ * @returns the loaded runtime module.
+ */
+export function loadKatex(): Promise<KatexRuntime> {
+  if (runtime !== undefined) return Promise.resolve(runtime)
+  pendingLoad ??= import('./katex-runtime.tsx').then((mod) => {
+    runtime = mod
+    loadCount += 1
+    for (const listener of listeners) listener()
+    return mod
+  }, (error: unknown) => {
+    pendingLoad = undefined
+    throw error
+  })
+  return pendingLoad
+}
+
+/**
+ * Return the loaded KaTeX runtime, or start loading it once and return `undefined`.
+ */
+function ensureKatex(): KatexRuntime | undefined {
+  if (runtime !== undefined) return runtime
+  void loadKatex().catch((_error) => {
+    // Load failures leave math as plain text; pendingLoad is already cleared for retry.
+  })
+  return undefined
 }
 
 /**
  * Whether KaTeX typesets TeX source without a parse error.
+ * Returns `false` synchronously while the lazy KaTeX chunk loads, triggering
+ * the chunk import so subscribers re-parse once it resolves.
  * @param value - The TeX source.
- * @param displayMode - Display (block) versus inline rendering; some commands, such as `\tag`, parse in one only.
- * @returns `false` for source that {@link renderTexToReact} would render as an error.
+ * @param displayMode - Display (block) versus inline rendering.
+ * @returns `false` while KaTeX is loading or when the source does not parse.
  */
 export function texParses(value: string, displayMode: boolean): boolean {
-  try {
-    // KaTeX's parse-only entry, which skips building the typeset tree.
-    parsingKatex.__parse(value, { displayMode, strict: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
+  const loaded = ensureKatex()
+  return loaded === undefined ? false : loaded.texParses(value, displayMode)
 }
 
 /**
- * Render TeX source to React elements through KaTeX.
- * @param value - The TeX source (math node value; fenced `math` blocks append
- * their trailing newline to match the replaced pipeline's text extraction).
+ * Render TeX source to React elements through KaTeX, falling back to plain
+ * text while the lazy KaTeX chunk loads.
+ * @param value - The TeX source.
  * @param displayMode - Display (block) versus inline rendering.
- * @returns KaTeX's element tree, or the error span when the source does not
- * parse (colored with KaTeX's stock `errorColor`, matching rehype-katex).
+ * @returns KaTeX's element tree once loaded, or plain `value` text while loading.
  */
 export function renderTexToReact(value: string, displayMode: boolean): ReactNode {
-  let html: string
-  try {
-    html = katex.renderToString(value, { displayMode, throwOnError: true })
-  } catch (error) {
-    try {
-      html = katex.renderToString(value, { displayMode, strict: 'ignore', throwOnError: false })
-    } catch {
-      // KaTeX renders ParseErrors itself under throwOnError: false; only its
-      // internal errors reach here, so mirror rehype-katex's manual span.
-      /* v8 ignore next 8 */
-      return (
-        <span
-          className="katex-error"
-          style={{ color: '#cc0000' }}
-          title={String(error)}
-        >
-          {value}
-        </span>
-      )
-    }
-  }
-  const parsed = new DOMParser().parseFromString(html, 'text/html')
-  return [...parsed.body.childNodes].map(domToReact)
+  const loaded = ensureKatex()
+  return loaded === undefined ? value : loaded.renderTexToReact(value, displayMode)
 }

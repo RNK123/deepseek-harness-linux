@@ -6,10 +6,16 @@
 // incremental fence-highlight decision, so `*.streaming.txt` fixtures with
 // fenced code pin shiki span trees where react-markdown had the plain arm.
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MarkdownText } from './markdown-test-components.tsx'
+import { loadHighlighter } from '../src/client/markdown/highlight.ts'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await Promise.all([loadKatex(), loadHighlighter()])
+})
 
 /**
  * Serialize rendered DOM deterministically: adjacent text nodes coalesced

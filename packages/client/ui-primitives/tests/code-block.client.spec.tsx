@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { CodeBlock as LocalizedCodeBlock } from '../src/client/markdown/CodeBlock.tsx'
 import { CODE_HIGHLIGHT_EXTENSIONS, languageForPath } from '../src/client/code-highlighting.ts'
 import { readLangHintForPath } from '@deepseek-ai/dsh-util-code-language'
-import { highlightToHtml, subscribeGrammarLoaded } from '../src/client/markdown/highlight.ts'
+import { highlightToHtml, loadHighlighter, subscribeGrammarLoaded } from '../src/client/markdown/highlight.ts'
 import { markdownLabels } from './labels.client.ts'
 
 function CodeBlock(props: Omit<ComponentProps<typeof LocalizedCodeBlock>, 'copyLabel' | 'copiedLabel'>) {
@@ -14,6 +14,10 @@ function CodeBlock(props: Omit<ComponentProps<typeof LocalizedCodeBlock>, 'copyL
 }
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await loadHighlighter()
+})
 
 beforeEach(() => {
   vi.useRealTimers()
