@@ -1,6 +1,17 @@
 name: Sync upstream release
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/desktop-host/**'
+      - 'apps/web/**'
+      - 'apps/cli/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/linux-desktop.yml'
   schedule:
     - cron: '7 * * * *'
   workflow_dispatch:
@@ -139,12 +150,18 @@ jobs:
               echo "release $tag is current"
               exit 0
             fi
+            if gh run list --repo "$GH_REPO" --workflow linux-desktop.yml --commit "$tag_commit" --status in_progress --json databaseId --jq 'length > 0' | grep -q true \
+              || gh run list --repo "$GH_REPO" --workflow linux-desktop.yml --commit "$tag_commit" --status queued --json databaseId --jq 'length > 0' | grep -q true; then
+              echo "linux-desktop.yml is already queued or running for $tag ($tag_commit)"
+              exit 0
+            fi
             echo "release $tag is missing; dispatching linux-desktop.yml"
             gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "$tag"
             exit 0
           fi
           if [ -n "$tag_commit" ] && git diff --quiet "$tag_commit..HEAD" -- \
-            apps/desktop package.json pnpm-lock.yaml .github/workflows/linux-desktop.yml; then
+            apps/desktop apps/desktop-host apps/web apps/cli packages \
+            package.json pnpm-lock.yaml .github/workflows/linux-desktop.yml; then
             echo "no release-relevant changes since $tag"
             exit 0
           fi
