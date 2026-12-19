@@ -124,4 +124,23 @@ describe('desktop welcome Web operations', () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal)
     expect(JSON.parse(init!.body as string)).toMatchObject({ payload: { args: { event } } })
   })
+
+  it('dispatches independent metadata reads concurrently', async () => {
+    const started: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const base = transport()
+    const send = vi.fn<NonNullable<Parameters<typeof connectDesktopWelcome>[2]>>(async (input, init) => {
+      const { method } = JSON.parse(init!.body as string) as { method: string }
+      started.push(method)
+      if (['settings/describe', 'llm/listConfigurableProviders', 'account/getState'].includes(method)) {
+        if (started.length === 3) release()
+        await gate
+      }
+      return base.send(input, init)
+    })
+    const state = await connectDesktopWelcome(url, cookie, send).read()
+    expect(started.slice(0, 3).sort()).toEqual(['account/getState', 'llm/listConfigurableProviders', 'settings/describe'])
+    expect(state).toMatchObject({ loggedIn: false, hasApiKey: false, writable: true, themePreference: 'system' })
+  })
 })

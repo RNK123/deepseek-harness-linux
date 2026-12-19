@@ -157,11 +157,12 @@ describe.skipIf(process.platform === 'win32')('readDesktopLoginShellEnvironment 
     expect(exited(child)).toBe(false)
   })
 
-  it('ends a timed-out shell with its background children and keeps the inherited environment', async () => {
+  it('ends a timed-out shell with its background children and stops trying remaining candidates', async () => {
     const pidFile = join(directory, 'child.pid')
     const hanging = shell('hanging', `sleep 30 & echo $! > '${pidFile}'; wait`)
+    const unused = shell('unused', 'export FROM=unused')
     const base = { PATH: '/usr/bin:/bin' }
-    const result = await readDesktopLoginShellEnvironment(base, { timeoutMs: 2_000 }, { platform: 'darwin', shells: [hanging] })
+    const result = await readDesktopLoginShellEnvironment(base, { timeoutMs: 2_000 }, { platform: 'darwin', shells: [hanging, unused] })
     expect(result).toEqual({ environment: base, failures: [{ shell: hanging, reason: 'timeout' }] })
     const child = Number(readFileSync(pidFile, 'utf8'))
     await vi.waitFor(() => { expect(exited(child)).toBe(true) })
