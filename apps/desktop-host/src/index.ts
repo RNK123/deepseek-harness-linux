@@ -20,6 +20,21 @@ import { installOperationDiagnostics } from './operation-diagnostics.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
 
+/**
+ * Register one-shot IPC disconnect and POSIX termination signal listeners for graceful Host shutdown.
+ * @param target - Process-like event emitter receiving `disconnect`, `SIGTERM`, and `SIGINT`.
+ * @param stop - Idempotent graceful shutdown routine.
+ */
+export function installShutdownListeners(
+  target: Pick<NodeJS.EventEmitter, 'once'>,
+  stop: () => Promise<void>,
+): void {
+  const onStop = (): void => { void stop() }
+  target.once('disconnect', onStop)
+  target.once('SIGTERM', onStop)
+  target.once('SIGINT', onStop)
+}
+
 async function main(): Promise<void> {
   const runId = randomUUID() as PluginOperationRunId
   const authentication = receiveDesktopSecret(process)
@@ -155,9 +170,7 @@ async function main(): Promise<void> {
   const onAuthenticationEnd = (): void => { void stop() }
   authentication.signal.addEventListener('abort', onAuthenticationEnd, { once: true })
   if (authentication.signal.aborted) onAuthenticationEnd()
-  process.once('disconnect', () => { void stop() })
-  process.once('SIGTERM', () => { void stop() })
-  process.once('SIGINT', () => { void stop() })
+  installShutdownListeners(process, stop)
   const { ctx } = await application
   const canPublish = (): boolean => stopping === undefined && process.connected && !authentication.signal.aborted
   if (!canPublish()) return
