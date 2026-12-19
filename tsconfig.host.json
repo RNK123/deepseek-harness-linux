@@ -11,6 +11,8 @@
     "snapshots/session/headless.snapshot.ts",
     "apps/web/product-isolation.ts",
     "apps/web/katex-fonts.ts",
+    "apps/web/reject-react.ts",
+    "apps/web/vite.config.ts",
     "apps/web/scripts/**/*.ts",
     "apps/web/tests/**/*.ts",
     "apps/web/tests/**/*.tsx",

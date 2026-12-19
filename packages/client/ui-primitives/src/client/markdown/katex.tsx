@@ -60,7 +60,7 @@ export function loadKatex(): Promise<KatexRuntime> {
  */
 function ensureKatex(): KatexRuntime | undefined {
   if (runtime !== undefined) return runtime
-  void loadKatex().catch((_error) => {
+  void loadKatex().catch((_error: unknown) => {
     // Load failures leave math as plain text; pendingLoad is already cleared for retry.
   })
   return undefined

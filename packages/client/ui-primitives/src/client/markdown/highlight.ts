@@ -348,7 +348,7 @@ export function loadHighlighter(): Promise<HighlighterCore> {
 /** Return the initialized highlighter, or start loading the Shiki runtime chunk once. */
 function ensureHighlighter(): HighlighterCore | undefined {
   if (singleton !== undefined) return singleton
-  void loadHighlighter().catch((_error) => {
+  void loadHighlighter().catch((_error: unknown) => {
     // Load failures leave code blocks as plain text; pendingSingleton is already cleared for retry.
   })
   return undefined
@@ -404,7 +404,7 @@ function ensureGrammar(resolved: string): HighlighterCore | undefined {
       instance.loadLanguageSync(mod.default)
       loadCount += 1
       for (const listener of listeners) listener()
-    }, (_error) => {
+    }, (_error: unknown) => {
       // Clear requested so a later render can retry if the runtime or grammar chunk failed to load.
       requested.delete(resolved)
     })
