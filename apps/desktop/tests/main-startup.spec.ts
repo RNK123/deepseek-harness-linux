@@ -3153,6 +3153,36 @@ describe('desktop main startup', () => {
     expect(signal?.aborted).toBe(true)
   })
 
+  it('starts the Host with the inherited environment when the login-shell read outlives the startup deadline', async () => {
+    let finishRead!: () => void
+    const read = new Promise<void>((resolve) => { finishRead = resolve })
+    harness.loginShell.mockImplementation(async (base, _config, options) => {
+      options.signal?.addEventListener('abort', () => { finishRead() })
+      await read
+      return harness.readLoginShell(base)
+    })
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const boot = invoke(DESKTOP_IPC.boot)
+    harness.prepared.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.hosts).toHaveLength(0)
+    // The Host is not held behind a slow rc file: at the 1500 ms deadline the read is abandoned.
+    await vi.advanceTimersByTimeAsync(1_500)
+    await harness.hostStarted.promise
+    expect(harness.hosts[0]!.options.environment).toEqual({
+      ...process.env, NODE_COMPILE_CACHE: join(harness.app.getPath('userData'), 'node-compile-cache'), DSH_CLIENT_VERSION: '1.2.3',
+    })
+    expect(harness.hosts[0]!.options.environment?.DSH_TEST_LOGIN_SHELL).toBeUndefined()
+    const { signal } = harness.loginShell.mock.calls[0]![2]
+    expect(signal?.aborted).toBe(true)
+    expect(console.warn).toHaveBeenCalledWith(
+      'desktop login shell: no environment within 1500 ms; the Host keeps the inherited environment',
+    )
+    harness.hosts[0]!.ready.resolve()
+    await Promise.all([boot, harness.navigated.promise])
+  })
+
   it('prepares recovery offscreen and starts one Host before choosing the first visible window', async () => {
     await import('../src/main.ts')
     await harness.preparing.promise

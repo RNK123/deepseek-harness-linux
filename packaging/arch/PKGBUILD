@@ -3,7 +3,7 @@
 # Update: refreshed automatically on release, or bump pkgver/_version and run `updpkgsums`.
 pkgname=deepseek-harness-bin
 pkgver=0.3.0rc4
-pkgrel=5
+pkgrel=6
 _version=0.3.0-rc.4
 _tag=v${_version}
 pkgdesc="DeepSeek Harness desktop app for CachyOS (AppImage)"
@@ -27,9 +27,17 @@ sha256sums=(
 package() {
   local appimage="deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage"
 
-  install -Dm755 "$srcdir/$appimage" "$pkgdir/opt/deepseek-harness/deepseek-harness.AppImage"
+  # Extract the AppImage payload at install time so installed users launch the
+  # already-extracted AppDir directly, avoiding ~1.4 s of squashfs/FUSE reads.
+  # --appimage-extract does not require FUSE. The type-2 runtime requires the
+  # executable filename to contain no spaces, which this name satisfies.
+  chmod +x "$srcdir/$appimage"
+  ( cd "$srcdir" && "./$appimage" --appimage-extract )
+  install -d "$pkgdir/opt/deepseek-harness"
+  cp -a "$srcdir/squashfs-root/." "$pkgdir/opt/deepseek-harness/"
+
   install -d "$pkgdir/usr/bin"
-  ln -s /opt/deepseek-harness/deepseek-harness.AppImage "$pkgdir/usr/bin/deepseek-harness"
+  ln -s /opt/deepseek-harness/AppRun "$pkgdir/usr/bin/deepseek-harness"
   install -Dm644 "$srcdir/deepseek-harness.png" \
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/deepseek-harness.png"
 
@@ -39,7 +47,7 @@ package() {
 Type=Application
 Name=DeepSeek Harness
 Comment=DeepSeek Harness desktop client
-Exec=/opt/deepseek-harness/deepseek-harness.AppImage %U
+Exec=/opt/deepseek-harness/AppRun %U
 Icon=deepseek-harness
 Terminal=false
 Categories=Development;

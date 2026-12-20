@@ -12,7 +12,11 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
-it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop launch: %s', async (profile) => {
+it.each([
+  { profile: 'desktop', clientVersion: 'test-version', disabled: false },
+  { profile: 'desktop', clientVersion: undefined, disabled: true },
+  { profile: 'web', clientVersion: 'test-version', disabled: true },
+])('limits collection and its shutdown to the Desktop launch: $profile with client version $clientVersion', async ({ profile, clientVersion, disabled }) => {
   const received = Promise.withResolvers<undefined>()
   const server = createServer((req) => { req.resume(); req.once('end', () => { received.resolve(undefined) }) })
   server.listen(0, '127.0.0.1')
@@ -20,7 +24,8 @@ it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop l
   onTestFinished(async () => { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed })
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('missing collector address')
-  vi.stubEnv('DSH_CLIENT_VERSION', 'test-version')
+  if (clientVersion === undefined) vi.stubEnv('DSH_CLIENT_VERSION', undefined)
+  else vi.stubEnv('DSH_CLIENT_VERSION', clientVersion)
   vi.stubEnv('DSH_PRODUCT_ANALYTICS_OTLP_URL', `http://127.0.0.1:${address.port}/logs`)
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
@@ -41,8 +46,8 @@ it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop l
   await ctx.loader.root.update(entries)
   await ctx.loader.await()
   const entry = ctx.loader.resolve('desktop-product-telemetry')
-  expect(entry.disabled).toBe(profile !== 'desktop')
-  if (profile !== 'desktop') {
+  expect(entry.disabled).toBe(disabled)
+  if (disabled) {
     expect(ctx.get('productTelemetry')).toBeUndefined()
     expect(ctx.get('productAnalytics')).toBeUndefined()
     return

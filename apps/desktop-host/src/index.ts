@@ -13,10 +13,7 @@ import type {} from '@deepseek-ai/dsh-deepseek-account'
 import { localDragResource } from './file-drag.ts'
 import * as sharedTexture from './shared-texture.ts'
 
-import { installDesktopUpdateTaskControl } from './update-tasks.ts'
-import { installDesktopQuitInspection } from './quit-inspection.ts'
-import { installPlatformSessionPublisher } from './platform-session.ts'
-import { installOperationDiagnostics } from './operation-diagnostics.ts'
+import type { DesktopQuitInspection } from './quit-inspection.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
 
@@ -91,8 +88,8 @@ async function main(): Promise<void> {
   const dragReads = new Map<number, AbortController>()
   const dragTasks = new Set<Promise<void>>()
   const control: {
-    updateTasks?: ReturnType<typeof installDesktopUpdateTaskControl>
-    quitInspection?: ReturnType<typeof installDesktopQuitInspection>
+    updateTasks?: (action: 'inspect' | 'lock' | 'unlock') => Promise<boolean>
+    quitInspection?: () => Promise<DesktopQuitInspection>
   } = {}
   const stop = (): Promise<void> => stopping ??= (async () => {
     for (const abort of dragReads.values()) abort.abort()
@@ -177,14 +174,18 @@ async function main(): Promise<void> {
     authentication.signal.removeEventListener('abort', onAuthenticationEnd)
     authentication.dispose()
   }, 'desktop-host: authentication channel')
+  const { installOperationDiagnostics } = await import('./operation-diagnostics.ts')
   installOperationDiagnostics(ctx, record => send({ type: 'plugin-operation', record }).catch(() => undefined), 32, runId)
+  const { installDesktopUpdateTaskControl } = await import('./update-tasks.ts')
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
+  const { installDesktopQuitInspection } = await import('./quit-inspection.ts')
   control.quitInspection = installDesktopQuitInspection(ctx)
   if (receiverPath !== undefined) ctx.provide('desktopFrameReceiver', { path: receiverPath })
   await Promise.all([
     ctx.plugin(sharedTexture),
     ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await(),
   ])
+  const { installPlatformSessionPublisher } = await import('./platform-session.ts')
   installPlatformSessionPublisher(ctx, (session) => {
     if (process.connected) process.send?.({ type: 'platform-session', session })
   })

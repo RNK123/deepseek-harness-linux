@@ -11,7 +11,7 @@ const account = vi.hoisted(() => ({ userInfo: vi.fn() }))
 vi.mock('node:os', async importOriginal => ({ ...await importOriginal<typeof import('node:os')>(), userInfo: account.userInfo }))
 
 const DELIMITER = '_DSH_SHELL_ENV_DELIMITER_'
-const config = { timeoutMs: 5_000 }
+const config = { timeoutMs: 5_000, startupTimeoutMs: 1_500 }
 let directory: string
 
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'dsh-login-shell-')) })
@@ -39,13 +39,18 @@ function shell(name: string, body: string): string {
 
 describe('resolveDesktopLoginShellConfig', () => {
   it('defaults to ten seconds and accepts an override', () => {
-    expect(resolveDesktopLoginShellConfig({})).toEqual({ timeoutMs: 10_000 })
-    expect(resolveDesktopLoginShellConfig({ DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS: '2500' })).toEqual({ timeoutMs: 2_500 })
+    expect(resolveDesktopLoginShellConfig({})).toEqual({ timeoutMs: 10_000, startupTimeoutMs: 1_500 })
+    expect(resolveDesktopLoginShellConfig({ DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS: '2500' }))
+      .toEqual({ timeoutMs: 2_500, startupTimeoutMs: 1_500 })
+    expect(resolveDesktopLoginShellConfig({ DSH_DESKTOP_LOGIN_SHELL_STARTUP_TIMEOUT_MS: '4000' }))
+      .toEqual({ timeoutMs: 10_000, startupTimeoutMs: 4_000 })
   })
 
   it.each(['999', '1.5', 'soon', '2147483648'])('rejects %s', (value) => {
     expect(() => resolveDesktopLoginShellConfig({ DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS: value }))
       .toThrow('DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS must be an integer from 1000 through 2147483647')
+    expect(() => resolveDesktopLoginShellConfig({ DSH_DESKTOP_LOGIN_SHELL_STARTUP_TIMEOUT_MS: value }))
+      .toThrow('DSH_DESKTOP_LOGIN_SHELL_STARTUP_TIMEOUT_MS must be an integer from 1000 through 2147483647')
   })
 })
 
@@ -162,7 +167,7 @@ describe.skipIf(process.platform === 'win32')('readDesktopLoginShellEnvironment 
     const hanging = shell('hanging', `sleep 30 & echo $! > '${pidFile}'; wait`)
     const unused = shell('unused', 'export FROM=unused')
     const base = { PATH: '/usr/bin:/bin' }
-    const result = await readDesktopLoginShellEnvironment(base, { timeoutMs: 2_000 }, { platform: 'darwin', shells: [hanging, unused] })
+    const result = await readDesktopLoginShellEnvironment(base, { timeoutMs: 2_000, startupTimeoutMs: 1_500 }, { platform: 'darwin', shells: [hanging, unused] })
     expect(result).toEqual({ environment: base, failures: [{ shell: hanging, reason: 'timeout' }] })
     const child = Number(readFileSync(pidFile, 'utf8'))
     await vi.waitFor(() => { expect(exited(child)).toBe(true) })

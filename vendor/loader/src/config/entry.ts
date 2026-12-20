@@ -261,6 +261,12 @@ export class Entry {
   }
 
   private async _init() {
+    // A statically disabled entry is not imported at all: `update()` disposes
+    // its fiber while `disabled` holds, and the first enabled update or
+    // `refresh()` starts the module in the same microtask as before, so a later
+    // re-enable still loads the module. Deferring `!!js` disabled expressions
+    // until their injections exist keeps the same pre-import skip for them.
+    if (this.disabled) return
     let moduleNamespace: unknown
     try {
       moduleNamespace = await this.parent.tree.import(this.options.name, this.getOuterStack)
@@ -270,6 +276,9 @@ export class Entry {
     }
     const plugin = this.loader.unwrapExports(moduleNamespace)
     await this._patchContext([])
+    // A `!!js` disabled expression can flip after the import was queued; skip
+    // activation, and let the next `refresh()` or `update()` reinstate it.
+    if (this.disabled) return
     this.loader.showLog(this, 'apply')
     this.fiber = this.ctx.registry.plugin(plugin, this.options.config, this.getOuterStack)
     this.moduleNamespace = moduleNamespace
