@@ -3,7 +3,7 @@
 # Update: refreshed automatically on release, or bump pkgver/_version and run `updpkgsums`.
 pkgname=deepseek-harness-bin
 pkgver=0.3.0rc4
-pkgrel=6
+pkgrel=7
 _version=0.3.0-rc.4
 _tag=v${_version}
 pkgdesc="DeepSeek Harness desktop app for CachyOS (AppImage)"
@@ -21,7 +21,7 @@ source=(
 )
 sha256sums=(
   'b00f92a591e7af73d54ed911ca5579e2dcf1dd8a0247315706d4e2b2d56b6eb4'
-  'fed82eaec0138af2f2c932ab18e6fa199d1a37f8a98d9b9d4c204fe0acdf956b'
+  'c046142eb100d55b84b86c547a525b20cd115e998b07f73fb78764c89c89e698'
 )
 
 package() {
