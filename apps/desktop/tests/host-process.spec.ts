@@ -43,7 +43,7 @@ const server = createServer((request, response) => {
     return
   }
   response.setHeader('content-type', 'application/json')
-  response.end(JSON.stringify({runtime: process.argv[2], profile: process.argv[3], cwd: process.cwd(), nodePath: process.env.NODE_PATH, registry: process.env.NPM_CONFIG_REGISTRY, nodeOptions: process.env.NODE_OPTIONS, runAsNode: process.env.ELECTRON_RUN_AS_NODE, internals: process.execArgv.includes('--expose-internals'), privateAuth: authenticationReceived && /^[A-Za-z0-9_-]{43}$/.test(receivedSecret) && !JSON.stringify(process.argv).includes(receivedSecret) && !JSON.stringify(process.env).includes(receivedSecret)}))
+  response.end(JSON.stringify({runtime: process.argv[2], profile: process.argv[3], cwd: process.cwd(), nodePath: process.env.NODE_PATH, registry: process.env.NPM_CONFIG_REGISTRY, nodeOptions: process.env.NODE_OPTIONS, compileCache: process.env.NODE_COMPILE_CACHE, runAsNode: process.env.ELECTRON_RUN_AS_NODE, internals: process.execArgv.includes('--expose-internals'), privateAuth: authenticationReceived && /^[A-Za-z0-9_-]{43}$/.test(receivedSecret) && !JSON.stringify(process.argv).includes(receivedSecret) && !JSON.stringify(process.env).includes(receivedSecret)}))
 })
 server.listen(0, '127.0.0.1', () => { listening = true; publishReady() })
 process.on('message', message => {
@@ -464,6 +464,20 @@ process.send({ type: 'starting', runId: randomUUID() })
     const { url } = await host.start()
     const response = await fetch(url)
     expect(await response.json()).toEqual({ runtime, profile, cwd: realpathSync(profile), nodePath: '/custom', registry: 'https://registry.example.test/', nodeOptions: '--no-warnings', runAsNode: '1', internals: true, privateAuth: true })
+  })
+
+  it('passes the V8 compile-cache directory to the spawned Host under userData', async () => {
+    const runtime = projectWithHost()
+    const userData = mkdtempSync(join(tmpdir(), 'dsh-host-user-data-'))
+    roots.push(userData)
+    const compileCache = join(userData, 'node-compile-cache')
+    const host = new DesktopHostProcess(process.execPath, runtime, runtime, {
+      environment: { ...process.env, NODE_COMPILE_CACHE: compileCache },
+    })
+    hosts.push(host)
+    const { url } = await host.start()
+    const response = await fetch(url)
+    expect(await response.json()).toMatchObject({ compileCache, runAsNode: '1', internals: true })
   })
 
   it.each([
