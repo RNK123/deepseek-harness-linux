@@ -128,3 +128,31 @@ it.each([
   await received.promise
   await disposal
 })
+
+it('keeps desktop product analytics disabled when DSH_CLIENT_VERSION is unset', async () => {
+  vi.stubEnv('DSH_CLIENT_VERSION', undefined)
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('profileContext', {
+    name: 'desktop', runtimeVersion: 'runtime-version', dir: '/profile', patchPath: '/profile/cordis.patch.yml', installAnchor: '/profile/package.json',
+    cwd: '/workspace', home: '/home', startedBundles: [], overlayPaths: [],
+  })
+  await ctx.plugin(OTel)
+  ctx.baseUrl = 'file:///'
+  await ctx.plugin(Loader).await()
+  ctx.loader.builtins.telemetry = Telemetry
+  ctx.loader.builtins.analytics = Analytics
+  const rows = loadOverlayPatches('analytics', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
+    .flatMap(patch => patch.insert ?? []).filter(row => row.id === 'desktop-product-telemetry' || row.id === 'product-analytics')
+  const { name, dir, patchPath } = ctx.profileContext
+  const patches = readProfilePatches('analytics', ctx.profileContext, {
+    name, dir, patchPath, layers: [], skippedBundles: [], patches: [{ insert: rows }],
+  })
+  const entries = composeEntries([patches]).map(row => ({ ...row, name: row.id === 'desktop-product-telemetry' ? 'cordis:telemetry' : 'cordis:analytics' }))
+  await ctx.loader.root.update(entries)
+  await ctx.loader.await()
+  expect(ctx.loader.resolve('desktop-product-telemetry').disabled).toBe(true)
+  expect(ctx.loader.resolve('product-analytics').disabled).toBe(true)
+  expect(ctx.get('productTelemetry')).toBeUndefined()
+  expect(ctx.get('productAnalytics')).toBeUndefined()
+})

@@ -22,7 +22,14 @@ import {
 import type { DesktopPaths } from './paths.ts'
 import type { DesktopRelease } from './release.ts'
 import { readDesktopRuntime } from './runtime-tree.ts'
-import { initProfile, readProfileManifest, writeProfileBundles, removeLinkProjections, sanitizeProfile } from '@deepseek-ai/dsh-app-boot'
+import {
+  initProfile,
+  PROFILE_PATCH_FILENAME,
+  readProfileManifest,
+  writeProfileBundles,
+  removeLinkProjections,
+  sanitizeProfile,
+} from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, type ProfileTemplate } from '@deepseek-ai/dsh-official-bundles'
 
 const PROJECT_NAME = '@deepseek-ai/dsh-desktop-runtime'
@@ -31,6 +38,10 @@ const CORE_BUILD_PACKAGE = '@deepseek-ai/dsh-subprocess-local'
 const WEB_PROFILE = PROFILE_TEMPLATES.web as ProfileTemplate
 const DESKTOP_BUNDLES = [...WEB_PROFILE.bundles, DESKTOP_HOST_PACKAGE]
 const WORKSPACE_SETTINGS = 'nodeLinker: hoisted\nautoInstallPeers: false\n'
+/** The `pnpm-workspace.yaml` that {@link migrateProfileSettings} replaces. */
+const LEGACY_WORKSPACE_FILE = `packages:\n  - .\n\n${WORKSPACE_SETTINGS}strictDepBuilds: true\nallowBuilds:\n  node-pty: true\n  koffi: true\n  fs-ext: true\n  "${CORE_BUILD_PACKAGE}": true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n`
+/** Profile directory holding the link projections that {@link removeLinkProjections} removes. */
+const LINK_PROJECTION_DIR = '.dsh-module-fallback'
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, undefined, 2)}\n`, { mode: 0o600 })
 }
@@ -51,8 +62,7 @@ function workspaceFile(overrides: Readonly<Record<string, string>> = {}): string
 function migrateProfileSettings(projectDir: string): void {
   const path = join(projectDir, 'pnpm-workspace.yaml')
   if (!existsSync(path)) return
-  const legacy = `packages:\n  - .\n\n${WORKSPACE_SETTINGS}strictDepBuilds: true\nallowBuilds:\n  node-pty: true\n  koffi: true\n  fs-ext: true\n  "${CORE_BUILD_PACKAGE}": true\n  '@google/genai': false\n  protobufjs: false\n  node-addon-require-builtin: false\n`
-  if (readFileSync(path, 'utf8').replaceAll('\r\n', '\n') === legacy) {
+  if (readFileSync(path, 'utf8').replaceAll('\r\n', '\n') === LEGACY_WORKSPACE_FILE) {
     writeFileSync(path, workspaceFile())
   }
 }
@@ -83,13 +93,32 @@ export class DesktopProjectManager {
    * Load application metadata and prepare the external plugin profile without installing packages.
    */
   async applyRelease(): Promise<void> {
+    // Validation only: an unreadable or mismatched runtime descriptor stops preparation before the Host starts.
+    this.readRuntime(this.runtime.dsh)
+    // The profile lock serializes profile writes between Desktop instances; a launch that finds nothing
+    // to write takes no lock, so the Host starts without waiting for another instance's file operations.
+    if (!this.needsProfileWrite()) return
     await this.withLock(() => {
-      // Validation only: an unreadable or mismatched runtime descriptor stops preparation before the Host starts.
-      this.readRuntime(this.runtime.dsh)
       migrateProfileSettings(this.paths.profile)
       createPluginProfile(this.paths.profile)
       removeLinkProjections(this.paths.profile)
     })
+  }
+
+  /**
+   * Whether the profile preparation would write, judged from the same conditions its steps test.
+   * @returns `true` when a step would rewrite a file, create the profile, or remove link projections.
+   */
+  private needsProfileWrite(): boolean {
+    const profile = this.paths.profile
+    if (!existsSync(join(profile, 'package.json'))) return true
+    // Recovery removes the patch, so a launch restores the template the Host expects.
+    if (!existsSync(join(profile, PROFILE_PATCH_FILENAME))) return true
+    if (existsSync(join(profile, LINK_PROJECTION_DIR))) return true
+    const workspace = join(profile, 'pnpm-workspace.yaml')
+    if (existsSync(workspace) && readFileSync(workspace, 'utf8').replaceAll('\r\n', '\n') === LEGACY_WORKSPACE_FILE) return true
+    const bundles = readProfileManifest('dsh', profile).dsh?.profile?.bundles ?? []
+    return !bundles.includes(DESKTOP_HOST_PACKAGE)
   }
 
   private async withLock<T>(operation: () => T | Promise<T>): Promise<T> {

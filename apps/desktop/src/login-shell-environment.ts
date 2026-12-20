@@ -20,6 +20,11 @@ const LAUNCHER_OWNED_PREFIXES = ['DSH_', 'ELECTRON_'] as const
 export interface DesktopLoginShellConfig {
   /** Total deadline across candidate shells, in milliseconds. */
   readonly timeoutMs: number
+  /**
+   * Deadline for the Host to receive the read, in milliseconds. A read still running at this deadline
+   * is abandoned and the Host keeps the inherited environment, so a slow rc file cannot delay startup.
+   */
+  readonly startupTimeoutMs: number
 }
 
 /** One candidate shell that did not produce an environment. */
@@ -52,10 +57,14 @@ export interface DesktopLoginShellReadOptions {
 /**
  * Resolve login-shell read settings.
  * @param env - Desktop process environment.
- * @returns Validated total deadline across candidate shells; `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS` defaults to 10000.
+ * @returns Validated total deadline across candidate shells, from `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS`
+ * (default 10000), and the startup deadline from `DSH_DESKTOP_LOGIN_SHELL_STARTUP_TIMEOUT_MS` (default 1500).
  */
 export function resolveDesktopLoginShellConfig(env: NodeJS.ProcessEnv): DesktopLoginShellConfig {
-  return { timeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS', 10_000) }
+  return {
+    timeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS', 10_000),
+    startupTimeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_STARTUP_TIMEOUT_MS', 1_500),
+  }
 }
 
 /**

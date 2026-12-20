@@ -443,14 +443,33 @@ async function main(): Promise<void> {
   const loginShellRead = new AbortController()
   // The probe runs in its own process group, which outlives Desktop unless the read is aborted.
   app.on('will-quit', () => { loginShellRead.abort() })
-  const loginShell = readDesktopLoginShellEnvironment(process.env, resolveDesktopLoginShellConfig(process.env), {
+  const loginShellConfig = resolveDesktopLoginShellConfig(process.env)
+  const loginShell = readDesktopLoginShellEnvironment(process.env, loginShellConfig, {
     signal: loginShellRead.signal,
   }).then((result) => {
     for (const failure of result.failures) console.warn(`desktop login shell: ${failure.shell} failed (${failure.reason})`)
     return result.environment
   })
+  // V8 compile cache for the spawned Host's Node mode, persisted under userData so module
+  // compilation is reused across launches instead of paying the full parse on every startup.
+  const nodeCompileCacheDir = join(app.getPath('userData'), 'node-compile-cache')
   let hostEnvironment: NodeJS.ProcessEnv = process.env
-  const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }
+  // A read that outlives the startup deadline is abandoned: the Host keeps the inherited environment
+  // instead of holding the window closed behind a slow rc file.
+  const prepareHostEnvironment = async (): Promise<void> => {
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<'deadline'>((resolve) => {
+      timer = setTimeout(() => { resolve('deadline') }, loginShellConfig.startupTimeoutMs)
+      timer.unref()
+    })
+    const settled = await Promise.race([loginShell, deadline]).finally(() => { clearTimeout(timer) })
+    if (settled === 'deadline') {
+      console.warn(`desktop login shell: no environment within ${String(loginShellConfig.startupTimeoutMs)} ms; the Host keeps the inherited environment`)
+      loginShellRead.abort()
+      return
+    }
+    hostEnvironment = settled
+  }
   let quitting = false
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
@@ -591,7 +610,7 @@ async function main(): Promise<void> {
   const backend = new DesktopBackendController((onFailure) => {
     const host = new DesktopHostProcess(resources.node, resources.dsh, activeProject, {
       inspectPort: developmentHostInspectPort(development),
-      environment: { ...hostEnvironment, DSH_CLIENT_VERSION: desktopClientVersion() },
+      environment: { ...hostEnvironment, NODE_COMPILE_CACHE: nodeCompileCacheDir, DSH_CLIENT_VERSION: desktopClientVersion() },
       primaryRuntime,
       packageManager: resources,
       frameReceiverPath: resources.frameReceiverPath,
