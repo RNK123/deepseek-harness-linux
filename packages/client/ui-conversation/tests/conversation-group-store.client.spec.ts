@@ -167,4 +167,109 @@ describe('ConversationGroupStore', () => {
     expect(store.entries).toBe(root)
     expect(source.getSnapshot()).toBe(initial)
   })
+
+  it('skips unchanged root prefix and suffix on incremental updates while still detecting overlaps', () => {
+    const store = new ConversationGroupStore<number>()
+    replace(store, [node('a'), node('b'), node('c')], [])
+    const reads: string[] = []
+    const trackingReadNode = (nodeKey: NodeKey): ConversationViewNode | undefined => {
+      reads.push(nodeKey)
+      return readNode(nodeKey)
+    }
+
+    // Appending a node should only validate the newly added tail entry.
+    store.prepareAndInstall({
+      entries: [node('a'), node('b'), node('c'), node('d')],
+      groups: { kind: 'apply', upserts: [], removes: [] },
+    }, trackingReadNode)
+    expect(reads).toEqual(['d'])
+
+    // Prepending a node should only validate the newly added head entry.
+    reads.length = 0
+    store.prepareAndInstall({
+      entries: [node('z'), node('a'), node('b'), node('c'), node('d')],
+      groups: { kind: 'apply', upserts: [], removes: [] },
+    }, trackingReadNode)
+    expect(reads).toEqual(['z'])
+
+    // Adding a group that overlaps with an unchanged prefix node must still throw.
+    expect(() => {
+      store.prepareAndInstall({
+        entries: [node('z'), node('a'), node('b'), node('c'), node('d'), reference('g')],
+        groups: { kind: 'apply', upserts: [group('g', [node('a')])], removes: [] },
+      }, trackingReadNode)
+    }).toThrow('overlapping')
+  })
+
+  it('prunes removed and cleared group sources when idle while keeping active subscribers notified', () => {
+    const store = new ConversationGroupStore<number>()
+    const internalSources = Reflect.get(store, 'sources') as Map<GroupKey, unknown>
+    const g1 = group('g1', [node('a')])
+    const g2 = group('g2', [node('b')])
+    replace(store, [reference('g1'), reference('g2')], [g1, g2])
+    store.publish()
+
+    // Obtain an idle source (no subscribers) for g1 and an active subscriber for g2.
+    store.groupSource(key('g1'))
+    const listener = vi.fn()
+    const g2Source = store.groupSource(key('g2'))
+    const unsubscribe = g2Source.subscribe(listener)
+    expect(internalSources.size).toBe(2)
+
+    // Removing g1 prunes its idle source immediately.
+    store.prepareAndInstall({
+      entries: [reference('g2')],
+      groups: { kind: 'apply', upserts: [], removes: [key('g1')] },
+    }, readNode)
+    expect(internalSources.has(key('g1'))).toBe(false)
+    expect(internalSources.has(key('g2'))).toBe(true)
+
+    // Clearing keeps g2's active subscriber alive so publish() notifies it with undefined.
+    store.groupSource(key('never-installed'))
+    store.clear()
+    expect(internalSources.has(key('never-installed'))).toBe(false)
+    expect(internalSources.has(key('g2'))).toBe(true)
+    store.publish()
+    expect(listener).toHaveBeenCalledOnce()
+    expect(g2Source.getSnapshot()).toBeUndefined()
+
+    // Unsubscribing the last listener prunes g2's source.
+    unsubscribe()
+    expect(internalSources.size).toBe(0)
+  })
+
+  it('delegates stale pruned groupSource handles to the live replacement without clobbering it', () => {
+    const store = new ConversationGroupStore<number>()
+    const g1 = group('g1', [node('a')], 1)
+    replace(store, [reference('g1')], [g1])
+    store.publish()
+
+    // Component A obtains an idle handle, then g1 is removed (pruning s1).
+    const staleHandle = store.groupSource(key('g1'))
+    store.clear()
+    store.publish()
+
+    // g1 is re-added and Component B subscribes to the new live handle s2.
+    const g1Readded = group('g1', [node('a')], 2)
+    replace(store, [reference('g1')], [g1Readded])
+    store.publish()
+    const liveListener = vi.fn()
+    const liveHandle = store.groupSource(key('g1'))
+    expect(liveHandle).not.toBe(staleHandle)
+    const unsubLive = liveHandle.subscribe(liveListener)
+
+    // Component A now subscribes via the stale handle; both listeners must receive updates.
+    const staleListener = vi.fn()
+    const unsubStale = staleHandle.subscribe(staleListener)
+    const g1Updated = group('g1', [node('a')], 3)
+    replace(store, [reference('g1')], [g1Updated])
+    store.publish()
+
+    expect(liveListener).toHaveBeenCalledOnce()
+    expect(staleListener).toHaveBeenCalledOnce()
+    expect(staleHandle.getSnapshot()).toBe(liveHandle.getSnapshot())
+    expect(staleHandle.getSnapshot()?.data).toBe(3)
+    unsubLive()
+    unsubStale()
+  })
 })

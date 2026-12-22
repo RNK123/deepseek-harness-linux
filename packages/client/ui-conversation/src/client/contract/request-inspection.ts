@@ -134,6 +134,56 @@ export type RequestPromptInspector = (
   system: SystemPromptNode | undefined,
 ) => RequestPromptInspection
 
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol'
+}
+
+function normalizeJsonPrimitive(value: unknown): unknown {
+  return typeof value === 'number' && !Number.isFinite(value) ? null : value
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  const leftValue = normalizeJsonPrimitive(left)
+  const rightValue = normalizeJsonPrimitive(right)
+  if (leftValue === rightValue) return true
+  if (leftValue === null || rightValue === null
+    || typeof leftValue !== 'object' || typeof rightValue !== 'object') {
+    return false
+  }
+  const leftIsArray = Array.isArray(leftValue)
+  if (leftIsArray !== Array.isArray(rightValue)) return false
+  if (leftIsArray) {
+    const leftArray = leftValue as readonly unknown[]
+    const rightArray = rightValue as readonly unknown[]
+    if (leftArray.length !== rightArray.length) return false
+    for (let index = 0; index < leftArray.length; index++) {
+      const leftItem = isJsonOmitted(leftArray[index]) ? null : leftArray[index]
+      const rightItem = isJsonOmitted(rightArray[index]) ? null : rightArray[index]
+      if (!sameJsonValue(leftItem, rightItem)) return false
+    }
+    return true
+  }
+  const leftRecord = leftValue as Record<string, unknown>
+  const rightRecord = rightValue as Record<string, unknown>
+  const leftKeys = Object.keys(leftRecord)
+  const rightKeys = Object.keys(rightRecord)
+  let leftIndex = 0
+  let rightIndex = 0
+  while (true) {
+    while (leftIndex < leftKeys.length && isJsonOmitted(leftRecord[leftKeys[leftIndex] as string])) leftIndex++
+    while (rightIndex < rightKeys.length && isJsonOmitted(rightRecord[rightKeys[rightIndex] as string])) rightIndex++
+    const leftDone = leftIndex === leftKeys.length
+    const rightDone = rightIndex === rightKeys.length
+    if (leftDone || rightDone) return leftDone && rightDone
+    const key = leftKeys[leftIndex] as string
+    if (key !== rightKeys[rightIndex]) return false
+    if (!sameJsonValue(leftRecord[key], rightRecord[key])) return false
+    leftIndex++
+    rightIndex++
+  }
+}
+
 /**
  * Canonicalize one request header against the system node in force and
  * classify the model-visible prompt change.
@@ -159,7 +209,7 @@ export function inspectRequestPrompt(
   if (previous === undefined && event.data.reason !== 'initial') return { prompt }
   const systemChanged = previous !== undefined && previous.system !== prompt.system && system?.update !== true
   const toolsChanged = previous !== undefined
-    && JSON.stringify(previous.tools) !== JSON.stringify(prompt.tools)
+    && !sameJsonValue(previous.tools, prompt.tools)
   if (previous !== undefined && !systemChanged && !toolsChanged) return { prompt }
   const origin = system !== undefined && (previous === undefined || systemChanged) ? system : event
   return {
