@@ -9,6 +9,7 @@ import { LocalPtySession } from '../src/session.ts'
 class OutputProducer implements SubprocessTerminalHandle {
   readonly pid = 123
   readonly output = new PassThrough()
+  readonly writes: string[] = []
   private readonly outcome = Promise.withResolvers<SubprocessOutcome>()
   readonly done = this.outcome.promise
 
@@ -21,7 +22,7 @@ class OutputProducer implements SubprocessTerminalHandle {
     this.outcome.resolve({ exitCode: 0, signal: null })
   }
 
-  async write(): Promise<void> {}
+  async write(data: string): Promise<void> { this.writes.push(data) }
   async resize(): Promise<void> {}
   async inspectActivity() { return { state: 'unknown' as const, revision: 0 } }
 
@@ -293,5 +294,37 @@ describe('LocalPtySession incremental output compatibility', () => {
     buffer.append('x')
     reference.append('x')
     expect(buffer.snapshot()).toEqual(reference.snapshot())
+  })
+
+  it('preserves protocol replies across complete and split OSC title sequences', async () => {
+    const { producer, session } = fixture()
+    const operation = session.startSend({ text: '', submit: false })
+    producer.emit(`\x1b]0;${'t'.repeat(256)}\x07\x1b]1;icon\x1b\\ab\x1b]2;part`)
+    producer.emit('-end\x07\x1b[6n')
+    await session['drainTerminalProtocol']()
+    expect(producer.writes).toEqual(['\x1b[1;3R'])
+    expect(session.read({}).text).toBe('ab')
+    producer.exit()
+    await operation.done
+  })
+
+  it('preserves protocol replies when OSC title text follows an open DCS or embeds escapes', async () => {
+    const { producer, session } = fixture()
+    const operation = session.startSend({ text: '', submit: false })
+    producer.emit('\x1bPq')
+    producer.emit('\x1b]0;title\x1b\\\x1b[6n')
+    await session['drainTerminalProtocol']()
+    expect(producer.writes).toEqual(['\x1b[1;1R'])
+
+    producer.emit('\x1b]0;broken\x1b[6n\x07')
+    await session['drainTerminalProtocol']()
+    expect(producer.writes).toEqual(['\x1b[1;1R', '\x1b[1;1R'])
+
+    producer.emit('\x1b]0;aborted\x18\x1b[6n\x07')
+    await session['drainTerminalProtocol']()
+    expect(producer.writes).toEqual(['\x1b[1;1R', '\x1b[1;1R', '\x1b[1;1R'])
+
+    producer.exit()
+    await operation.done
   })
 })
