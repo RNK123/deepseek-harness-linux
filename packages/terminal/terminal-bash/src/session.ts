@@ -27,18 +27,185 @@ import { CONTROLLED_PROMPT, TerminalSanitizer } from './sanitize.ts'
 
 const requireHeadless = createLazyRequire<typeof import('@xterm/headless')>('@xterm/headless', import.meta.url)
 
-function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  if (Buffer.byteLength(text) <= maxBytes) return { text, truncated: false }
-  const chars = Array.from(text)
-  let bytes = 0
-  let start = chars.length
-  while (start > 0) {
-    const next = Buffer.byteLength(chars[start - 1] as string)
-    if (bytes + next > maxBytes) break
-    bytes += next
-    start -= 1
+type EmulatorScanState = 'ground' | 'esc' | 'osc' | 'osc-esc' | 'string' | 'string-esc'
+
+// Matches C0/C1 controls that can start, abort, or terminate an OSC or string control.
+const UNSAFE_OSC_BODY_RE = /[\x18\x1a\x1b\x90\x98\x9c-\x9f]/
+const GROUND_STRING_RE = /[\x1b\x90\x98\x9d-\x9f]/
+
+function advanceEmulatorState(data: string, state: EmulatorScanState): EmulatorScanState {
+  for (let index = 0; index < data.length; index += 1) {
+    const code = data.charCodeAt(index)
+    if (state === 'ground') {
+      if (code === 0x1b) {
+        state = 'esc'
+      } else if (code === 0x9d) {
+        state = 'osc'
+      } else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+        state = 'string'
+      } else {
+        const nextEsc = data.indexOf('\x1b', index + 1)
+        if (nextEsc < 0) {
+          if (!GROUND_STRING_RE.test(data.slice(index + 1))) return 'ground'
+        } else if (!GROUND_STRING_RE.test(data.slice(index + 1, nextEsc))) {
+          index = nextEsc - 1
+        }
+      }
+      continue
+    }
+    if (state === 'esc') {
+      if (code === 0x5d) state = 'osc'
+      else if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) state = 'string'
+      else if (code === 0x1b) state = 'esc'
+      else if (code === 0x9d) state = 'osc'
+      else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = 'string'
+      else state = 'ground'
+      continue
+    }
+    if (state === 'osc') {
+      if (code === 0x07 || code === 0x18 || code === 0x1a || code === 0x9c) state = 'ground'
+      else if (code === 0x1b) state = 'osc-esc'
+      else if (code === 0x9d) state = 'osc'
+      else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = 'string'
+      continue
+    }
+    if (state === 'osc-esc') {
+      if (code === 0x5c || code === 0x18 || code === 0x1a || code === 0x9c) state = 'ground'
+      else if (code === 0x5d || code === 0x9d) state = 'osc'
+      else if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = 'string'
+      else if (code === 0x1b) state = 'esc'
+      else state = 'ground'
+      continue
+    }
+    if (state === 'string') {
+      if (code === 0x18 || code === 0x1a || code === 0x9c) state = 'ground'
+      else if (code === 0x1b) state = 'string-esc'
+      else if (code === 0x9d) state = 'osc'
+      else if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = 'string'
+      continue
+    }
+    // string-esc
+    if (code === 0x5c || code === 0x18 || code === 0x1a || code === 0x9c) state = 'ground'
+    else if (code === 0x5d || code === 0x9d) state = 'osc'
+    else if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) state = 'string'
+    else if (code === 0x1b) state = 'esc'
+    else state = 'ground'
   }
-  return { text: chars.slice(start).join(''), truncated: true }
+  return state
+}
+
+function findCleanTitleOscEnd(data: string, bodyStart: number): number {
+  const bel = data.indexOf('\x07', bodyStart)
+  const esc = data.indexOf('\x1b', bodyStart)
+  let end = -1
+  let bodyEnd = -1
+  if (bel >= 0 && (esc < 0 || bel < esc)) {
+    end = bel + 1
+    bodyEnd = bel
+  } else if (esc >= 0 && data.charCodeAt(esc + 1) === 0x5c) {
+    end = esc + 2
+    bodyEnd = esc
+  } else {
+    return -1
+  }
+  // Abort stripping if the body contains CAN, SUB, ESC, or C1 string/abort controls.
+  if (UNSAFE_OSC_BODY_RE.test(data.slice(bodyStart, bodyEnd))) return -1
+  return end
+}
+
+function stripTitleOsc(data: string, state: EmulatorScanState): { data: string; state: EmulatorScanState } {
+  if (state !== 'ground') {
+    return { data, state: advanceEmulatorState(data, state) }
+  }
+  const firstOsc = data.indexOf('\x1b]')
+  if (firstOsc < 0) {
+    return { data, state: advanceEmulatorState(data, state) }
+  }
+  // Leave the chunk untouched if an earlier control sequence could embed literal OSC bytes.
+  if (data.includes('\x1bP') || data.includes('\x1bX') || data.includes('\x1b^') || data.includes('\x1b_')
+    || /[\x90\x98\x9d-\x9f]/.test(data)) {
+    return { data, state: advanceEmulatorState(data, state) }
+  }
+  let parts: string[] | undefined
+  let cursor = 0
+  let search = firstOsc
+  while (search >= 0) {
+    const cmd = data.charCodeAt(search + 2)
+    const isTitle = (cmd === 0x30 || cmd === 0x31 || cmd === 0x32) && data.charCodeAt(search + 3) === 0x3b
+    if (!isTitle) {
+      search = data.indexOf('\x1b]', search + 2)
+      continue
+    }
+    const end = findCleanTitleOscEnd(data, search + 4)
+    if (end < 0) {
+      return { data, state: advanceEmulatorState(data, state) }
+    }
+    parts ??= []
+    if (search > cursor) parts.push(data.slice(cursor, search))
+    cursor = end
+    search = data.indexOf('\x1b]', end)
+  }
+  if (parts === undefined) {
+    return { data, state: advanceEmulatorState(data, state) }
+  }
+  if (cursor < data.length) parts.push(data.slice(cursor))
+  const filtered = parts.join('')
+  return { data: filtered, state: advanceEmulatorState(filtered, state) }
+}
+
+function detachString(text: string): string {
+  // Copy UTF-16 verbatim so a slice cannot retain discarded controls, without replacing lone surrogates.
+  return Buffer.from(text, 'utf16le').toString('utf16le')
+}
+
+function utf8ByteLength(text: string): number {
+  if (text.length > 256) return Buffer.byteLength(text)
+  let bytes = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (text.length * 3 <= maxBytes) return { text, truncated: false }
+  let bytes = 0
+  let index = text.length
+  while (index > 0) {
+    const code = text.charCodeAt(index - 1)
+    let units = 1
+    let next: number
+    if (code >= 0xdc00 && code <= 0xdfff && index >= 2) {
+      const prev = text.charCodeAt(index - 2)
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        units = 2
+        next = 4
+      } else {
+        next = 3
+      }
+    } else {
+      next = code < 0x80 ? 1 : code < 0x800 ? 2 : 3
+    }
+    if (bytes + next > maxBytes) return { text: text.slice(index), truncated: true }
+    bytes += next
+    index -= units
+  }
+  return { text, truncated: false }
 }
 
 // Bound pending string fragments independently of deployment retention limits.
@@ -74,9 +241,7 @@ class BoundedTextBuffer {
 
   append(text: string): void {
     if (text.length === 0) return
-    // Sanitized text can be a slice retaining discarded controls; copy UTF-16 without replacing lone surrogates.
-    text = Buffer.from(text, 'utf16le').toString('utf16le')
-    this.bytes += Buffer.byteLength(text)
+    this.bytes += utf8ByteLength(text)
     const tail = this.tail
     if (tail !== undefined) {
       const last = this.lastCodeUnit
@@ -94,9 +259,9 @@ class BoundedTextBuffer {
     } else {
       if (tail !== undefined && tail.text.length <= COALESCED_CHUNK_UNITS) {
         // Copy coalesced fragments into one string; large tails already own their storage.
-        tail.text = Buffer.from(tail.text, 'utf16le').toString('utf16le')
+        tail.text = detachString(tail.text)
       }
-      const chunk: TextChunk = { text, start: 0, next: undefined }
+      const chunk: TextChunk = { text: detachString(text), start: 0, next: undefined }
       if (tail === undefined) this.head = chunk
       else tail.next = chunk
       this.tail = chunk
@@ -120,7 +285,7 @@ class BoundedTextBuffer {
     if (head !== undefined && head.start >= head.text.length / 2) {
       // Copy UTF-16 verbatim so a small suffix cannot retain an oversized input's backing store.
       // Copying only after discarding at least half keeps this work amortized over discarded text.
-      head.text = Buffer.from(head.text.slice(head.start), 'utf16le').toString('utf16le')
+      head.text = detachString(head.text.slice(head.start))
       head.start = 0
     }
   }
@@ -269,7 +434,8 @@ export class LocalPtySession implements TerminalBackendSession {
   private transportFailure: Error | undefined
   private emulatorWrites = Promise.resolve()
   private emulatorWriteDone: (() => void) | undefined
-  private emulatorBuffer = ''
+  private emulatorQueue: string[] = []
+  private emulatorState: EmulatorScanState = 'ground'
   private emulatorWriting = false
   private responseWrites = Promise.resolve()
   private pendingResponseWrites = 0
@@ -646,7 +812,10 @@ export class LocalPtySession implements TerminalBackendSession {
 
   private queueEmulatorData(data: string): void {
     if (this.emulatorClosed) return
-    this.emulatorBuffer += data
+    const next = stripTitleOsc(data, this.emulatorState)
+    this.emulatorState = next.state
+    if (next.data.length === 0) return
+    this.emulatorQueue.push(next.data)
     if (this.emulatorWriteDone === undefined) {
       const idle = Promise.withResolvers<undefined>()
       this.emulatorWrites = idle.promise
@@ -657,15 +826,17 @@ export class LocalPtySession implements TerminalBackendSession {
 
   private pumpEmulator(): void {
     if (this.emulatorWriting || this.emulatorClosed) return
-    if (this.emulatorBuffer.length === 0) {
+    if (this.emulatorQueue.length === 0) {
       const done = this.emulatorWriteDone
       this.emulatorWriteDone = undefined
       done?.()
       this.releaseSettledActive()
       return
     }
-    const data = this.emulatorBuffer
-    this.emulatorBuffer = ''
+    const data = this.emulatorQueue.length === 1
+      ? this.emulatorQueue[0] as string
+      : this.emulatorQueue.join('')
+    this.emulatorQueue.length = 0
     this.emulatorWriting = true
     try {
       this.emulator.write(data, () => {
@@ -674,7 +845,7 @@ export class LocalPtySession implements TerminalBackendSession {
       })
     } catch (error: unknown) {
       this.emulatorWriting = false
-      this.emulatorBuffer = ''
+      this.emulatorQueue.length = 0
       const done = this.emulatorWriteDone
       this.emulatorWriteDone = undefined
       done?.()
@@ -698,7 +869,7 @@ export class LocalPtySession implements TerminalBackendSession {
   private closeEmulator(): void {
     if (this.emulatorClosed) return
     this.emulatorClosed = true
-    this.emulatorBuffer = ''
+    this.emulatorQueue.length = 0
     this.emulatorWriting = false
     const done = this.emulatorWriteDone
     this.emulatorWriteDone = undefined
