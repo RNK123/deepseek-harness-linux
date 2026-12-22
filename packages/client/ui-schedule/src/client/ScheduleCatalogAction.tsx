@@ -1,5 +1,5 @@
 import {
-  useEffect, useId, useMemo, useRef, useState, type KeyboardEvent,
+  useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -17,6 +17,7 @@ import { selectSessionScheduleFacts } from './session-schedule-state.ts'
 import {
   formatScheduleFrequency, nextRunParts, orderScheduleRecords, taskName,
 } from './schedule-format.ts'
+import { cronLoadCount, subscribeCronLoaded } from './lazy-cron.ts'
 import css from './ScheduleCatalogAction.module.css'
 
 /** Full props for the Session-header Schedule catalog action. */
@@ -46,6 +47,7 @@ function SessionScheduleCatalog({
 }: ScheduleCatalogActionProps) {
   const openState = useSession(snapshot => snapshot.openState)
   const catalogState = useCatalog(value => value)
+  useSyncExternalStore(subscribeCronLoaded, cronLoadCount)
   const { status, deleting } = catalogState
   const { records } = useMemo(() => selectSessionScheduleFacts(catalogState, sessionId), [catalogState, sessionId])
   const visible = openState === 'open'

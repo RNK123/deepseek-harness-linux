@@ -4,7 +4,7 @@ import type { ScheduleRecord } from '@deepseek-ai/dsh-schedule/client'
 import { hostFrequencyKind, ruleFields, taskNextRunAt } from './task-record.ts'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { CronDescriptionKey } from './task-cron.ts'
-import { cronPreview, parseCronExpression } from './task-cron.ts'
+import { describeCronIfLoaded } from './lazy-cron.ts'
 
 type TimeUnit = 'day' | 'hour' | 'minute' | 'second'
 type UnitKey = `unit.${TimeUnit}.${'one' | 'other'}`
@@ -295,9 +295,8 @@ export function formatScheduleFrequency(
     case 'after':
     case 'at': return t('frequency.once')
     case 'cron': {
-      const parsed = parseCronExpression(record.expression)
-      if (parsed !== undefined) {
-        const rule = cronPreview(parsed, t, t('time.locale'))
+      const rule = describeCronIfLoaded(record.expression, t, t('time.locale'))
+      if (rule !== undefined) {
         if (zone === undefined) return t('frequency.cronRule', { rule, timeZone: zoneLabel(record.timeZone, t) })
         return zone.system === record.timeZone
           ? rule

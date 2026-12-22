@@ -1,17 +1,18 @@
 /** Static or interactive HTML in an opaque iframe, without parent application access. */
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { DocumentPreviewProps } from '../document/contract.ts'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import { createHtmlDocument } from './bootstrap.ts'
-import { createBasicHtmlDocument } from './basic-document.ts'
 import { packHtml } from './pack.ts'
 import { createReadHtmlRelative } from './read-relative.ts'
 import type { ReadHtmlRelated } from './read-relative.ts'
 import type {} from './locales.ts'
 import css from './HtmlBody.module.css'
+
+const BasicHtmlFrame = lazy(async () => ({ default: (await import('./BasicHtmlFrame.tsx')).BasicHtmlFrame }))
 
 /** Standard document inputs plus this renderer's dictionary. */
 export type HtmlBodyProps = DocumentPreviewProps & PropsLocale<'documentHtml'> & InjectFace<HtmlBodyInjected>
@@ -83,21 +84,13 @@ export function HtmlBody({
   }, [interactivePreview, setResources])
   if (content.kind !== 'bytes') return null
   const frameName = `dsh-sidebar-html-${tab.id}`
-  if (!interactivePreview) return <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />
+  if (!interactivePreview) {
+    return (
+      <Suspense fallback={<LoadingIndicator label={t('loading')} />}>
+        <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />
+      </Suspense>
+    )
+  }
   return <HtmlFrame key={resourceAddress} data={content.data} resourceAddress={resourceAddress}
     readRelated={readRelated} signal={tab.signal} frameName={frameName} addResource={addResource} setResources={setResources} t={t} />
-}
-
-/** Static preview mounts a separate browsing context so a mode change retires running scripts. */
-function BasicHtmlFrame({ data, frameName, t }: Pick<FrameInput, 'data' | 'frameName'> & { t: HtmlBodyProps['t'] }): ReactNode {
-  const html = useMemo(() => {
-    try {
-      return createBasicHtmlDocument(data)
-    } catch {
-      // Malformed UTF-8 files cannot produce a document.
-      return undefined
-    }
-  }, [data])
-  if (html === undefined) return <p className={css.status} role="alert">{t('failed')}</p>
-  return <iframe name={frameName} className={css.frame} srcDoc={html} sandbox="" title={t('frame')} data-html-preview />
 }

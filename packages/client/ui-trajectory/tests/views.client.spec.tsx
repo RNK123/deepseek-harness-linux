@@ -543,7 +543,9 @@ describe('tab switching in ConversationRoot', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' }))
     expect(screen.queryByText(/turns ·/)).toBeNull()
-    expect(view.container.querySelectorAll('tr[data-turn-start="true"]')).toHaveLength(2)
+    await waitFor(() => {
+      expect(view.container.querySelectorAll('tr[data-turn-start="true"]')).toHaveLength(2)
+    })
     expect(screen.queryByRole('columnheader')).toBeNull()
     expect(screen.getByRole('toolbar', { name: '轨迹工具栏' })).toBeTruthy()
     expect(screen.getByRole('region', { name: '轨迹时间线' })).toBeTruthy()

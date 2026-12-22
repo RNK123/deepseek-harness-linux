@@ -217,11 +217,11 @@ describe('ScheduleCreateCard', () => {
     expect(openTaskDetail).toHaveBeenLastCalledWith('task-daily' as ScheduleId)
   })
 
-  it('renders a created cron task with its described sentence and opens that exact task', () => {
+  it('renders a created cron task with its described sentence and opens that exact task', async () => {
     const openTaskDetail = vi.fn()
     render(<ScheduleCreateCard {...props(settled(cronTask), openTaskDetail)} />)
     expect(screen.getByText('Check the deployment')).toBeDefined()
-    expect(screen.getByText(`Mon–Fri every 15 minutes during hours 09–17 (${zoneLabel('Asia/Shanghai', makeTranslate(en))})`)).toBeDefined()
+    expect(await screen.findByText(`Mon–Fri every 15 minutes during hours 09–17 (${zoneLabel('Asia/Shanghai', makeTranslate(en))})`)).toBeDefined()
     expect(screen.getByRole('button', { name: 'Open' })).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'Open task details: Check the deployment' }))
     expect(openTaskDetail).toHaveBeenCalledExactlyOnceWith('task-cron' as ScheduleId)

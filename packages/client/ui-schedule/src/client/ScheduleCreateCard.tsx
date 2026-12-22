@@ -1,9 +1,10 @@
-import { useCallback } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { Button, IconClockOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { ScheduleId, ScheduleRecord } from '@deepseek-ai/dsh-schedule/client'
 import { formatScheduleFrequency, taskName } from './schedule-format.ts'
+import { cronLoadCount, subscribeCronLoaded } from './lazy-cron.ts'
 import { scheduleCreateCardModel } from './schedule-create-card.ts'
 import css from './ScheduleCreateCard.module.css'
 
@@ -45,6 +46,7 @@ export type ScheduleCreateCardInput = Pick<ScheduleCreateCardProps,
  * @returns the created task's transcript card.
  */
 export function ScheduleCreateCard({ block, toolName, openTaskDetail, t, currentTask }: ScheduleCreateCardInput) {
+  useSyncExternalStore(subscribeCronLoaded, cronLoadCount)
   const model = scheduleCreateCardModel(block, toolName)
   const task = currentTask ?? model.task
   const deleted = currentTask === null
