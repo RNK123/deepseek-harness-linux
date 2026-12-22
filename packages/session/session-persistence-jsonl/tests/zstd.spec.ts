@@ -13,7 +13,7 @@ import {
   generationLogPath, logPath, scanLog, sessionDir, toHeaderLine, type JsonlCompression,
 } from '../src/format.ts'
 import {
-  compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
+  compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames, ZstdFirstFrameCursor,
   type ZstdFrameDecoder,
 } from '../src/zstd.ts'
 import { NodePrivateZstdFrameDecoder } from '../src/zstd-private-decoder.ts'
@@ -374,6 +374,28 @@ describe('Zstandard frame structure', () => {
     const checksummed = emptyStructuralFrame(0x24)
     expect(scanZstdFrames(checksummed.subarray(0, -1))).toEqual({ frames: [], tornStart: 0 })
     expect(scanZstdFrames(checksummed)).toEqual({ frames: [{ start: 0, end: checksummed.length }] })
+  })
+
+  it('ZstdFirstFrameCursor locates the first frame end across 1-byte chunks and rejects invalid headers', async () => {
+    const first = await compressZstdFrame('{"version":1}\n')
+    const stream = Buffer.concat([first, await compressZstdFrame('{"seq":0}\n')])
+    const cursor = new ZstdFirstFrameCursor()
+    for (let i = 0; i < first.length - 1; i += 1) {
+      cursor.push(stream.subarray(i, i + 1))
+      expect(cursor.advance()).toBeUndefined()
+    }
+    cursor.push(stream.subarray(first.length - 1))
+    const found = cursor.advance()
+    expect(found).toBe(first.length)
+    expect(cursor.advance()).toBe(first.length)
+    if (found === undefined) throw new Error('expected first frame end')
+    expect(cursor.slice(found)).toEqual(first)
+
+    const badMagic = new ZstdFirstFrameCursor()
+    badMagic.push(Buffer.from([0, 0]))
+    expect(badMagic.advance()).toBeUndefined()
+    badMagic.push(Buffer.from([0, 0]))
+    expect(() => badMagic.advance()).toThrow(/invalid frame magic/)
   })
 })
 

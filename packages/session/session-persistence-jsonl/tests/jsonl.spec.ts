@@ -100,7 +100,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
       statRace.reads += 1
       if (statRace.mode === 'churn') return { ...identity, mtimeNs: identity.mtimeNs + BigInt(statRace.reads) }
-      if (statRace.reads < 3) return identity
+      if (statRace.reads < 2) return identity
       return { ...identity, mtimeNs: identity.mtimeNs + 1n }
     }) as typeof actual.stat,
     readFile: (async (...args: Parameters<typeof actual.readFile>) => {
@@ -1657,10 +1657,10 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       internals.coldLogMemo.clear()
       statRace.path = rawLogPath(root, '/work', m.id)
       expect((await handle.read()).events).toEqual(oneTurnLog())
-      // The memo probe, the initial identity, the mismatching post-read stat
-      // (reused as the retry's pre-read identity), and the retry's matching
-      // post-read stat.
-      expect(statRace.reads).toBe(4)
+      // Three stats: the memo probe (reused as the initial identity), the
+      // mismatching post-read stat (reused as the retry's pre-read identity),
+      // and the retry's matching post-read stat.
+      expect(statRace.reads).toBe(3)
     } finally {
       statRace.path = undefined
       await handle.close()
@@ -1678,10 +1678,10 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       statRace.path = rawLogPath(root, '/work', m.id)
       // Every stat disagrees, so the bounded read stops after one retry and
       // serves the retry's pre-read committed prefix — here the whole log.
-      // Four stats: the memo probe, the initial identity, and one mismatching
-      // post-read stat per bounded attempt.
+      // Three stats: the memo probe (reused as the initial identity), and one
+      // mismatching post-read stat per bounded attempt.
       expect((await handle.read()).events).toEqual(oneTurnLog())
-      expect(statRace.reads).toBe(4)
+      expect(statRace.reads).toBe(3)
     } finally {
       statRace.path = undefined
       await handle.close()

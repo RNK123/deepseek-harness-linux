@@ -43,7 +43,7 @@ import {
   type JsonlCompression,
 } from './format.ts'
 import {
-  compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
+  compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames, ZstdFirstFrameCursor,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
@@ -376,6 +376,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * reuses the path-identity check its first read passed.
    */
   private listedHeaders = new Map<string, ListedHeader>()
+  /**
+   * Best-effort hint from session id to its observed session directory,
+   * populated by `listArtifacts` and `findLog`. Every hit is re-validated with
+   * legacy-flat rejection and `resolveGenerationInDirectory`, and misses fall
+   * back to a bounded-parallel scan across project directories.
+   */
+  private sessionDirs = new Map<SessionId, string>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
 
@@ -905,14 +912,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
    */
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
     signal?.throwIfAborted()
-    const probe = fileRevision(await stat(path, { bigint: true }))
+    const before = await stat(path, { bigint: true })
+    const probe = fileRevision(before)
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
       this.coldLogMemo.set(expectedId, memoized)
       return memoized
     }
-    const { bytes, identity } = await readStableJsonlFile(path, signal)
+    const { bytes, identity } = await readStableJsonlFile(path, signal, before)
     return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
   }
 
@@ -1274,6 +1282,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     const artifacts: Array<GenerationHeader & { path: string; sourceVersion: number; identity: JsonlPhysicalIdentity }> = []
     const revisions: Array<readonly [string, string]> = []
     const ids = new Set<SessionId>()
+    const sessionDirs = new Map<SessionId, string>()
     for (const outcome of headers) {
       if (outcome.status === 'rejected') throw outcome.reason
       const { selected, revision, identity, metadata } = outcome.value
@@ -1283,10 +1292,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
         throw new Error(`duplicate JSONL session id "${metadata.header.id}" appears in multiple project directories`)
       }
       ids.add(metadata.header.id)
+      sessionDirs.set(metadata.header.id, dirname(selected.sourcePath))
       artifacts.push({ ...metadata, path: selected.sourcePath, sourceVersion: selected.sourceVersion, identity })
     }
     signal?.throwIfAborted()
     this.listedHeaders = listed
+    this.sessionDirs = sessionDirs
     return { artifacts, revisions }
   }
 
@@ -1620,8 +1631,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
         const slice = buf.subarray(0, bytesRead)
         const nl = slice.indexOf(0x0a)
         if (nl !== -1) {
-          chunks.push(slice.subarray(0, nl))
           signal?.throwIfAborted()
+          if (chunks.length === 0) return slice.subarray(0, nl).toString('utf8')
+          chunks.push(slice.subarray(0, nl))
           return Buffer.concat(chunks).toString('utf8')
         }
         chunks.push(Buffer.from(slice))
@@ -1637,7 +1649,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     const handle = await open(path, 'r')
     try {
       signal?.throwIfAborted()
-      let content = Buffer.alloc(0)
+      const cursor = new ZstdFirstFrameCursor()
       const chunk = Buffer.alloc(8192)
       for (;;) {
         signal?.throwIfAborted()
@@ -1645,12 +1657,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
         signal?.throwIfAborted()
         if (bytesRead === 0) return undefined
         signal?.throwIfAborted()
-        content = Buffer.concat([content, chunk.subarray(0, bytesRead)])
+        cursor.push(Buffer.from(chunk.subarray(0, bytesRead)))
         signal?.throwIfAborted()
         try {
-          const first = scanZstdFrames(content, 1).frames[0]
-          if (first === undefined) continue
-          const plaintext = await decompressZstdFrame(content.subarray(first.start, first.end))
+          const frameEnd = cursor.advance()
+          if (frameEnd === undefined) continue
+          const plaintext = await decompressZstdFrame(cursor.slice(frameEnd))
           signal?.throwIfAborted()
           assertZstdHeaderFrame(plaintext)
           return plaintext.subarray(0, -1).toString('utf8')
@@ -1698,20 +1710,36 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   /** Find the unique authoritative generation for an id across project directories. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<ResolvedJsonlGeneration | undefined> {
-    const matches: ResolvedJsonlGeneration[] = []
-    for (const project of await this.listProjectDirs(signal)) {
+    const hintedDir = this.sessionDirs.get(id)
+    if (hintedDir !== undefined) {
+      signal?.throwIfAborted()
+      await this.rejectLegacyFlatArtifact(dirname(hintedDir), id, signal)
+      signal?.throwIfAborted()
+      const hinted = await this.resolveGenerationInDirectory(hintedDir, signal)
+      if (hinted !== undefined) return hinted
+      this.sessionDirs.delete(id)
+    }
+    const projects = await this.listProjectDirs(signal)
+    const outcomes = await settleLimited(this.listLimit, projects, async (project) => {
       signal?.throwIfAborted()
       await this.rejectLegacyFlatArtifact(project, id, signal)
       signal?.throwIfAborted()
       const dir = join(project, encodeSegment(id))
-      const selected = await this.resolveGenerationInDirectory(dir, signal)
-      if (selected !== undefined) matches.push(selected)
+      return await this.resolveGenerationInDirectory(dir, signal)
+    })
+    const matches: ResolvedJsonlGeneration[] = []
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason
+      if (outcome.value !== undefined) matches.push(outcome.value)
     }
     if (matches.length > 1) {
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
     }
     signal?.throwIfAborted()
-    return matches[0]
+    const match = matches[0]
+    if (match !== undefined) this.sessionDirs.set(id, dirname(match.sourcePath))
+    else this.sessionDirs.delete(id)
+    return match
   }
 
   /** Require an existing configured root to be a readable directory. */
