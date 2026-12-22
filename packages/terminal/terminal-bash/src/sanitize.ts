@@ -36,6 +36,12 @@ export class TerminalSanitizer {
    * @returns Printable text and whether the private prompt marker completed.
    */
   push(chunk: string): SanitizedChunk {
+    if (this.pending.length === 0 && this.discardMode === undefined && chunk.indexOf('\x1b') < 0) {
+      const normalized = this.normalizeText(chunk)
+      return this.trackingPromptTail
+        ? { text: normalized, prompt: false, promptTail: chunk }
+        : { text: normalized, prompt: false }
+    }
     this.pending += this.discardPrefix(chunk)
     let text = ''
     let prompt = false
@@ -134,6 +140,7 @@ export class TerminalSanitizer {
   }
 
   private enforcePendingBound(): void {
+    if (this.pending.length === 0 || this.pending.length * 3 <= this.maxPendingBytes) return
     if (Buffer.byteLength(this.pending) <= this.maxPendingBytes) return
     this.discardMode = this.pending[1] === ']' ? 'osc' : 'csi'
     this.pending = ''
@@ -184,5 +191,9 @@ export class TerminalSanitizer {
  * @returns Line-normalized text with BEL removed.
  */
 export function normalizeTerminalText(text: string): string {
-  return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceAll('\x07', '')
+  if (!text.includes('\r') && !text.includes('\x07')) return text
+  let result = text
+  if (result.includes('\r')) result = result.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+  if (result.includes('\x07')) result = result.replaceAll('\x07', '')
+  return result
 }
