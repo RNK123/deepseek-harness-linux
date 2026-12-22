@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ToolSchema } from '@deepseek-ai/dsh-llm/types'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { SystemPromptNode } from '../src/client/contract/request-inspection.ts'
@@ -144,5 +145,34 @@ describe('inspectRequestPrompt', () => {
     }), systemNode(1, 'same'))).toEqual({
       prompt: { config: { ...CONFIG, maxTokens: 1_024 }, system: 'same', tools: [] },
     })
+  })
+
+  it('compares tool schemas structurally matching JSON serialization semantics', () => {
+    const initial = inspectRequestPrompt(undefined, header(SessionSeq(2), 'initial', {
+      config: CONFIG,
+      tools: [READ_TOOL],
+    }), systemNode(1, 'same')).prompt
+
+    // Cloned structurally identical tool with an omitted undefined property reports no change.
+    const clonedWithUndefined: ToolSchema = {
+      name: READ_TOOL.name,
+      description: READ_TOOL.description,
+      parameters: { ...READ_TOOL.parameters, extra: undefined },
+    }
+    expect(inspectRequestPrompt(initial, header(SessionSeq(3), 'series', {
+      config: CONFIG,
+      tools: [clonedWithUndefined],
+    }), systemNode(1, 'same')).change).toBeUndefined()
+
+    // Different key order matches JSON.stringify semantics and reports a tools change.
+    const reorderedKeys: ToolSchema = {
+      description: READ_TOOL.description,
+      name: READ_TOOL.name,
+      parameters: { ...READ_TOOL.parameters },
+    }
+    expect(inspectRequestPrompt(initial, header(SessionSeq(4), 'series', {
+      config: CONFIG,
+      tools: [reorderedKeys],
+    }), systemNode(1, 'same')).change?.kind).toBe('tools')
   })
 })

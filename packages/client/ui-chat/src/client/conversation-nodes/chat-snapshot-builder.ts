@@ -47,19 +47,34 @@ class MutableChatSource<Value> {
   constructor(
     private readonly read: () => Value,
     private readonly label: string,
+    private readonly onIdle?: () => void,
+    private readonly resolveLive?: (reinsert: boolean) => MutableChatSource<Value> | undefined,
   ) {
     this.published = read()
   }
 
-  readonly getSnapshot = (): Value => this.read()
+  get hasListeners(): boolean {
+    return this.listeners.size > 0
+  }
+
+  readonly getSnapshot = (): Value => {
+    const live = this.resolveLive?.(false)
+    return live !== undefined && live !== this ? live.getSnapshot() : this.read()
+  }
 
   readonly subscribe = (listener: () => void): (() => void) => {
+    const live = this.resolveLive?.(true)
+    if (live !== undefined && live !== this) return live.subscribe(listener)
+    if (this.listeners.size === 0) this.published = this.read()
     this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+    return () => {
+      if (!this.listeners.delete(listener)) return
+      if (this.listeners.size === 0) this.onIdle?.()
+    }
   }
 
   publish(): void {
-    const next = this.getSnapshot()
+    const next = this.read()
     if (this.published === next) return
     this.published = next
     notifySubscribers(this.listeners, this.label)
@@ -74,8 +89,29 @@ class TurnKindNodes {
   private dirty = false
   private observable: MutableChatSource<readonly unknown[]> | undefined
 
+  constructor(
+    private readonly onIdle?: () => void,
+    private readonly resolveLive?: (reinsert: boolean) => TurnKindNodes | undefined,
+  ) {}
+
+  get isEmpty(): boolean {
+    return this.nodes.size === 0
+  }
+
+  get hasListeners(): boolean {
+    return this.observable?.hasListeners ?? false
+  }
+
   source(): ObservableSnapshot<readonly unknown[]> {
-    return this.observable ??= new MutableChatSource(() => this.read(), '[ui-chat] turn kind nodes')
+    return this.observable ??= new MutableChatSource(
+      () => this.read(),
+      '[ui-chat] turn kind nodes',
+      this.onIdle,
+      (reinsert) => {
+        const live = this.resolveLive?.(reinsert)
+        return live === undefined || live === this ? undefined : live.source() as MutableChatSource<readonly unknown[]>
+      },
+    )
   }
 
   set(node: ChatConversationViewNode): void {
@@ -124,18 +160,39 @@ class MutableChatNodeStore implements ChatNodeStore {
   }
 
   source(key: string): ChatNodeSource {
-    return cachedSource(this.sources, key, () => new MutableChatSource(
-      () => this.get(key),
-      `[ui-chat] node source ${key}`,
-    ))
+    return this.cachedNodeSource(this.sources, key, () => this.get(key), `[ui-chat] node source ${key}`)
   }
 
   bottomSource(key: string): ObservableSnapshot<boolean> {
-    return cachedSource(this.bottomSources, key, () => new MutableChatSource(() => {
+    return this.cachedNodeSource(this.bottomSources, key, () => {
       const node = this.get(key) as ChatNode | undefined
       return node !== undefined && isVisibleChatNode(node)
         && this.exchanges.inLatest(locationCoordinates(node.location).turn)
-    }, `[ui-chat] node bottom source ${key}`))
+    }, `[ui-chat] node bottom source ${key}`)
+  }
+
+  private cachedNodeSource<Value>(
+    map: Map<string, MutableChatSource<Value>>,
+    key: string,
+    read: () => Value,
+    label: string,
+  ): MutableChatSource<Value> {
+    return cachedSource(map, key, () => {
+      const created: MutableChatSource<Value> = new MutableChatSource(
+        read,
+        label,
+        () => {
+          if (!this.byKey.has(key) && map.get(key) === created) map.delete(key)
+        },
+        (reinsert): MutableChatSource<Value> => {
+          const existing = map.get(key)
+          if (existing !== undefined) return existing
+          if (reinsert) map.set(key, created)
+          return created
+        },
+      )
+      return created
+    })
   }
 
   /**
@@ -156,16 +213,44 @@ class MutableChatNodeStore implements ChatNodeStore {
 
   private turnKind(turn: number, kind: string): TurnKindNodes {
     const kinds = cachedSource(this.turnKinds, turn, () => new Map<string, TurnKindNodes>())
-    return cachedSource(kinds, kind, () => new TurnKindNodes())
+    return cachedSource(kinds, kind, () => {
+      const created: TurnKindNodes = new TurnKindNodes(
+        () => { this.pruneTurnKind(turn, kind, created) },
+        (reinsert) => {
+          const existing = this.turnKinds.get(turn)?.get(kind)
+          if (existing !== undefined) return existing
+          if (reinsert) {
+            const currentKinds = cachedSource(this.turnKinds, turn, () => new Map<string, TurnKindNodes>())
+            currentKinds.set(kind, created)
+          }
+          return created
+        },
+      )
+      return created
+    })
+  }
+
+  private pruneTurnKind(turn: number, kind: string, collection: TurnKindNodes): void {
+    if (!collection.isEmpty || collection.hasListeners) return
+    const kinds = this.turnKinds.get(turn)
+    if (kinds?.get(kind) !== collection) return
+    kinds.delete(kind)
+    if (kinds.size === 0) this.turnKinds.delete(turn)
   }
 
   private updateTurnKind(previous: ChatConversationViewNode | undefined, next: ChatConversationViewNode | undefined): void {
     const before = previous === undefined ? undefined : locationCoordinates(previous.location).turn
     const after = next === undefined ? undefined : locationCoordinates(next.location).turn
     if (previous !== undefined && before !== undefined && (before !== after || previous.kind !== next?.kind)) {
-      const collection = this.turnKind(before, previous.kind)
-      collection.delete(previous.key)
-      this.dirtyTurnKinds.add(collection)
+      const collection = this.turnKinds.get(before)?.get(previous.kind)
+      if (collection !== undefined) {
+        collection.delete(previous.key)
+        if (collection.isEmpty && !collection.hasListeners) {
+          this.pruneTurnKind(before, previous.kind, collection)
+        } else {
+          this.dirtyTurnKinds.add(collection)
+        }
+      }
     }
     if (next !== undefined && after !== undefined) {
       const collection = this.turnKind(after, next.kind)
@@ -175,10 +260,12 @@ class MutableChatNodeStore implements ChatNodeStore {
   }
 
   processSource(key: string): ChatNodeProcessSource {
-    return cachedSource(this.processSources, key, () => new MutableChatSource(
+    return this.cachedNodeSource(
+      this.processSources,
+      key,
       () => this.process(key),
       `[ui-chat] node process source ${key}`,
-    ))
+    )
   }
 
   process(key: string): ChatTurnProcessPresentation | undefined {
@@ -211,6 +298,7 @@ class MutableChatNodeStore implements ChatNodeStore {
       this.exchanges.track(previous.get(key), undefined)
       this.dirtyKeys.add(key)
       this.dirtyProcessKeys.add(key)
+      this.pruneRemovedNodeSources(key)
     }
     this.valuesCache = [...this.byKey.values()]
     this.valuesDirty = false
@@ -253,10 +341,40 @@ class MutableChatNodeStore implements ChatNodeStore {
     this.dirtyBottomKeys.clear()
     this.dirtyProcessKeys.clear()
     this.dirtyTurnKinds.clear()
-    for (const key of dirty) this.sources.get(key)?.publish()
-    for (const key of dirtyBottom) this.bottomSources.get(key)?.publish()
-    for (const key of dirtyProcesses) this.processSources.get(key)?.publish()
+    for (const key of dirty) {
+      const source = this.sources.get(key)
+      if (source === undefined) continue
+      source.publish()
+      if (!this.byKey.has(key) && !source.hasListeners && this.sources.get(key) === source) {
+        this.sources.delete(key)
+      }
+    }
+    for (const key of dirtyBottom) {
+      const source = this.bottomSources.get(key)
+      if (source === undefined) continue
+      source.publish()
+      if (!this.byKey.has(key) && !source.hasListeners && this.bottomSources.get(key) === source) {
+        this.bottomSources.delete(key)
+      }
+    }
+    for (const key of dirtyProcesses) {
+      const source = this.processSources.get(key)
+      if (source === undefined) continue
+      source.publish()
+      if (!this.byKey.has(key) && !source.hasListeners && this.processSources.get(key) === source) {
+        this.processSources.delete(key)
+      }
+    }
     for (const collection of dirtyTurnKinds) collection.publish()
+  }
+
+  private pruneRemovedNodeSources(key: string): void {
+    const source = this.sources.get(key)
+    if (source !== undefined && !source.hasListeners) this.sources.delete(key)
+    const bottom = this.bottomSources.get(key)
+    if (bottom !== undefined && !bottom.hasListeners) this.bottomSources.delete(key)
+    const process = this.processSources.get(key)
+    if (process !== undefined && !process.hasListeners) this.processSources.delete(key)
   }
 }
 
