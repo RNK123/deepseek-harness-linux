@@ -7,11 +7,12 @@
  * one shared Host task catalog onto the hovered Session.
  */
 
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { IconClockOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { formatScheduleFrequency, nextRunParts, orderScheduleRecords, taskName } from './schedule-format.ts'
+import { cronLoadCount, subscribeCronLoaded } from './lazy-cron.ts'
 import { taskNextRunAt } from './task-record.ts'
 import {
   useSessionScheduleFacts, type SessionScheduleCatalogObservable,
@@ -46,6 +47,7 @@ export function SessionScheduleHover({
   sessionId, useCatalog, t,
 }: SessionScheduleHoverProps) {
   const facts = useSessionScheduleFacts(useCatalog, sessionId)
+  useSyncExternalStore(subscribeCronLoaded, cronLoadCount)
   const [now] = useState(() => Date.now())
   if (!facts.hasActive) return null
   const ordered = orderScheduleRecords(facts.records, now)

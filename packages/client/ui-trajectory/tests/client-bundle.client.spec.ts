@@ -48,7 +48,16 @@ describe('tsdown client artifact', () => {
 
   async function loadArtifact() {
     let handoff: Handoff | undefined
-    ;(window as Win).__ModuleLoader__ = { load: (h) => { handoff = h } }
+    const chunks = new Map<string, Handoff>()
+    ;(window as Win).__ModuleLoader__ = {
+      load: (h) => {
+        if ('chunk' in h && typeof (h as { chunk?: unknown }).chunk === 'string') {
+          chunks.set((h as { chunk: string }).chunk, h)
+        } else {
+          handoff = h
+        }
+      },
+    }
     // The implied-eval ban targets accidental string execution, not this
     // deliberate built-bundle fixture running in the window scope.
     // oxlint-disable-next-line typescript/no-implied-eval, typescript/no-unsafe-call
@@ -63,11 +72,20 @@ describe('tsdown client artifact', () => {
       ['@deepseek-ai/dsh-client-ui-conversation/client', await import('@deepseek-ai/dsh-client-ui-conversation/client')],
       ['@deepseek-ai/dsh-client-ui-primitives/client', await import('@deepseek-ai/dsh-client-ui-primitives/client')],
     ])
-    const exports = handoff!.factory((spec) => {
-      if (!modules.has(spec)) throw new Error(`unexpected require: ${spec}`)
-      return modules.get(spec)
-    })
-    return { handoff: handoff!, exports }
+    const resolveModule = (spec: string): unknown => {
+      if (modules.has(spec)) return modules.get(spec)
+      if (spec.startsWith('./')) {
+        const chunk = chunks.get(spec.slice(2))
+        if (chunk !== undefined) {
+          const loaded = chunk.factory(resolveModule)
+          modules.set(spec, loaded)
+          return loaded
+        }
+      }
+      throw new Error(`unexpected require: ${spec}`)
+    }
+    const exports = handoff!.factory(resolveModule)
+    return { handoff: handoff!, chunks, exports }
   }
 
   it.skipIf(code === undefined)('hands off with the manifest id and a DI-require factory', async () => {
@@ -117,12 +135,13 @@ describe('tsdown client artifact', () => {
 
   it.skipIf(code === undefined)('provides stylesheet text through metadata without injecting it during factory execution', async () => {
     const before = [...document.querySelectorAll('style')]
-    const { handoff } = await loadArtifact()
+    const { handoff, chunks } = await loadArtifact()
     expect([...document.querySelectorAll('style')]).toEqual(before)
-    expect(typeof handoff.meta).toBe('function')
-    const stylesheets = handoff.meta!().stylesheets
-    expect(stylesheets).toBeDefined()
-    const resources = Object.entries(stylesheets!)
+    const metas = [handoff, ...chunks.values()]
+      .map(entry => entry.meta?.())
+      .filter((value): value is NonNullable<typeof value> => value !== undefined)
+    expect(metas.length).toBeGreaterThan(0)
+    const resources = metas.flatMap(meta => Object.entries(meta.stylesheets ?? {}))
     expect(resources.length).toBeGreaterThan(0)
     for (const [path, stylesheet] of resources) {
       expect(path).toMatch(/^src\/client\/.+\.css$/u)

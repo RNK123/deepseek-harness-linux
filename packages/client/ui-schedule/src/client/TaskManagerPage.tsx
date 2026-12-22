@@ -1,5 +1,5 @@
 /** Cross-session retained reminders with local search and selection. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
 import {
@@ -20,6 +20,7 @@ import { TaskDetail, useTaskDetail, type TaskDetailInjected } from './TaskDetail
 import { useRelativeClock } from './relative-clock.ts'
 import { formatScheduleFrequency, nextRunParts, taskName, zoneLabel } from './schedule-format.ts'
 import type { FrequencyZone } from './schedule-format.ts'
+import { cronLoadCount, subscribeCronLoaded } from './lazy-cron.ts'
 import { ScheduleEmptyIllustration } from './ScheduleEmptyIllustration.tsx'
 import { ScheduleRecommendations } from './ScheduleRecommendations.tsx'
 import css from './TaskManagerPage.module.css'
@@ -73,6 +74,7 @@ function TaskRow({ record, selectedId, detailId, frequencyZone, now, t, onSelect
 }) {
   // One pair per row: the same absolute stamp and distance reach
   // both halves, from one formatting call.
+  useSyncExternalStore(subscribeCronLoaded, cronLoadCount)
   const nextRunAt = taskNextRunAt(record)
   const nextRun = nextRunParts(nextRunAt, t('time.locale'), now, t)
   const select = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
