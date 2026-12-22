@@ -20,13 +20,18 @@ async function setup() {
   return { ctx, initializer, plugin }
 }
 
+async function setupDisabledEntry() {
+  const { ctx, initializer, plugin } = await setup()
+  const importSpy = vi.fn<ModuleLoaderV1['import']>(async () => plugin)
+  setInternal(ctx.loader, { import: importSpy })
+  const id = await ctx.loader.create({ name: 'fixture-plugin', disabled: true })
+  await ctx.loader.await()
+  return { ctx, initializer, importSpy, id }
+}
+
 describe('Loader entry initialisation', () => {
   it('leaves a statically disabled entry unimported', async () => {
-    const { ctx, initializer, plugin } = await setup()
-    const importSpy = vi.fn<ModuleLoaderV1['import']>(async () => plugin)
-    setInternal(ctx.loader, { import: importSpy })
-    const id = await ctx.loader.create({ name: 'fixture-plugin', disabled: true })
-    await ctx.loader.await()
+    const { ctx, initializer, importSpy, id } = await setupDisabledEntry()
     const entry = ctx.loader.resolve(id)
     expect(entry.disabled).toBe(true)
     expect(entry.fiber).toBeUndefined()
@@ -35,11 +40,7 @@ describe('Loader entry initialisation', () => {
   })
 
   it('re-enables a statically disabled entry through update', async () => {
-    const { ctx, initializer, plugin } = await setup()
-    const importSpy = vi.fn<ModuleLoaderV1['import']>(async () => plugin)
-    setInternal(ctx.loader, { import: importSpy })
-    const id = await ctx.loader.create({ name: 'fixture-plugin', disabled: true })
-    await ctx.loader.await()
+    const { ctx, initializer, importSpy, id } = await setupDisabledEntry()
     expect(initializer).not.toHaveBeenCalled()
     await ctx.loader.update(id, { disabled: false })
     await ctx.loader.await()
@@ -49,11 +50,7 @@ describe('Loader entry initialisation', () => {
   })
 
   it('activates a disabled entry through update with one import', async () => {
-    const { ctx, initializer, plugin } = await setup()
-    const importSpy = vi.fn<ModuleLoaderV1['import']>(async () => plugin)
-    setInternal(ctx.loader, { import: importSpy })
-    const id = await ctx.loader.create({ name: 'fixture-plugin', disabled: true })
-    await ctx.loader.await()
+    const { ctx, initializer, importSpy, id } = await setupDisabledEntry()
     const entry = ctx.loader.resolve(id)
     entry.options.disabled = false
     await entry.refresh()
