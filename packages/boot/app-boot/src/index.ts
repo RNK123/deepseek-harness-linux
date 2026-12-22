@@ -366,8 +366,8 @@ async function recompose(
     const successor = current instanceof ProfileRuntimeResolution ? await current.computeLatestResolution() : undefined
     if (successor !== undefined) {
       // Rows the generation no longer lists stop, and their disposal finishes, while their packages are still mapped.
-      const listed = rowIds(structuredClone(patches))
-      const composed = rowIds(structuredClone(previous))
+      const listed = rowIds(patches)
+      const composed = rowIds(previous)
       // Only rows of the root Include's tree; a nested Include file has its own ids.
       const tree = entry.subgroup?.tree
       const dropped = [...ctx.loader.entries()]
@@ -476,16 +476,64 @@ interface StoppedRow {
 
 /** The ids of the rows a patch list inserts, including the rows of groups. */
 function rowIds(patches: readonly PatchOptions[]): Set<string> {
-  const ids = new Set<string>()
-  const visit = (rows: readonly EntryOptions[]): void => {
+  interface TrackedRow {
+    id: string | undefined
+    name: string
+    group: boolean
+    config: TrackedRow[] | undefined
+  }
+  const roots: TrackedRow[] = []
+  const byId = new Map<string, TrackedRow>()
+  const toTracked = (row: EntryOptions): TrackedRow => {
+    const children = (row.group || row.name === 'cordis:group') && Array.isArray(row.config)
+      ? (row.config as EntryOptions[]).map(toTracked)
+      : undefined
+    return { id: row.id, name: row.name, group: Boolean(row.group), config: children }
+  }
+  const mount = (rows: readonly TrackedRow[]): void => {
     for (const row of rows) {
-      ids.add(row.id)
-      // A group keeps its rows in its configuration.
-      if ((row.group === true || row.name === 'cordis:group') && Array.isArray(row.config)) visit(row.config as EntryOptions[])
+      if (row.id) byId.set(row.id, row)
+      if (row.group && row.config !== undefined) mount(row.config)
     }
   }
-  // Patch warnings are logged when the generation itself is prepared.
-  visit(applyEntryPatches([], patches as PatchOptions[], () => {}).data)
+  const unmount = (rows: readonly TrackedRow[]): void => {
+    for (const row of rows) {
+      if (row.id) byId.delete(row.id)
+      if (row.group && row.config !== undefined) unmount(row.config)
+    }
+  }
+  for (const patch of patches) {
+    const { id, insert, name, ...overrides } = patch
+    const target = id ? byId.get(id) : undefined
+    if (insert) {
+      if (id && (!target || !target.group)) continue
+      const inserted = insert.map(toTracked)
+      if (target) {
+        target.config = target.config === undefined ? inserted : [...target.config, ...inserted]
+      } else {
+        roots.push(...inserted)
+      }
+      mount(inserted)
+      continue
+    }
+    if (!id || !target || (name && name !== target.name)) continue
+    if ('config' in overrides && target.group && target.config !== undefined) unmount(target.config)
+    if ('group' in overrides) target.group = Boolean(overrides.group)
+    if ('config' in overrides) {
+      target.config = (target.group || target.name === 'cordis:group') && Array.isArray(overrides.config)
+        ? (overrides.config as EntryOptions[]).map(toTracked)
+        : undefined
+      if (target.group && target.config !== undefined) mount(target.config)
+    }
+  }
+  const ids = new Set<string>()
+  const visit = (rows: readonly TrackedRow[]): void => {
+    for (const row of rows) {
+      if (row.id) ids.add(row.id)
+      if ((row.group || row.name === 'cordis:group') && row.config !== undefined) visit(row.config)
+    }
+  }
+  visit(roots)
   return ids
 }
 
@@ -845,15 +893,6 @@ function releaseAssembledRejection(reason: unknown): void {
   }
 }
 
-async function observeLoaderRejectionCheckpoint(reasons: readonly unknown[]): Promise<void> {
-  for (const reason of reasons) retainAssembledRejection(reason)
-  try {
-    await new Promise<void>(resolve => setImmediate(resolve))
-  } finally {
-    for (const reason of reasons) releaseAssembledRejection(reason)
-  }
-}
-
 /**
  * How long {@link installFailLoud} waits for its `release` hook before exiting
  * anyway. A wedged disposer must delay the fatal exit, never cancel it.
@@ -1193,48 +1232,83 @@ function rejectedOptions(ctx: Context): InactiveEntry[] {
  * `importNow` nothing is imported and the entry reports a failed import without the import error.
  */
 async function inactiveEntries(ctx: Context, importNow = true): Promise<InactiveEntry[]> {
-  const failures: InactiveEntry[] = []
-  const rejectionReasons: unknown[] = []
-  for (const entry of ctx.loader.entries()) {
-    try {
-      if (entry.disabled) continue
-    } catch (error) {
-      failures.push({ ...identify(entry), outcome: { kind: 'failed', error, phase: 'disabled expression failed' } })
-      continue
-    }
-    const fiber = entry.fiber
-    // An entry whose import failed has no fiber, or keeps the disposed fiber of its previous activation.
-    if (fiber === undefined || fiber.state === FIBER_DISPOSED) {
-      const error = importNow ? await importFailure(entry) : undefined
-      failures.push({ ...identify(entry), outcome: error === undefined
-        ? { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` }
-        : { kind: 'failed', error, phase: 'failed to import' } })
-      continue
-    }
-    const state = fiber.state
-    if (state === FIBER_ACTIVE) continue
-    if (state === FIBER_FAILED) {
-      try {
-        await fiber.await()
-      } catch (error) {
-        rejectionReasons.push(error)
-        failures.push({ ...identify(entry), outcome: { kind: 'failed', error } })
-      }
-      continue
-    }
-    if (state === FIBER_PENDING) {
-      const missing = Object.keys(fiber.inject).filter(service => fiber.ctx.get(service) === undefined)
-      failures.push({
-        ...identify(entry),
-        outcome: { kind: 'pending', missing },
-      })
-    } else {
-      failures.push({ ...identify(entry), outcome: { kind: 'failed', error: `fiber state ${String(state)}` } })
-    }
+  interface Slot {
+    readonly failure?: InactiveEntry
+    readonly pending?: Promise<{ failure?: InactiveEntry }>
   }
-  failures.push(...rejectedOptions(ctx))
-  if (rejectionReasons.length > 0) await observeLoaderRejectionCheckpoint(rejectionReasons)
-  return failures
+  const slots: Slot[] = []
+  const rejectionReasons: unknown[] = []
+  let hasPending = false
+  try {
+    for (const entry of ctx.loader.entries()) {
+      try {
+        if (entry.disabled) continue
+      } catch (error) {
+        slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error, phase: 'disabled expression failed' } } })
+        continue
+      }
+      const fiber = entry.fiber
+      // An entry whose import failed has no fiber, or keeps the disposed fiber of its previous activation.
+      if (fiber === undefined || fiber.state === FIBER_DISPOSED) {
+        if (importNow) {
+          hasPending = true
+          slots.push({
+            pending: importFailure(entry).then(error => ({
+              failure: { ...identify(entry), outcome: error === undefined
+                ? { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` }
+                : { kind: 'failed', error, phase: 'failed to import' } },
+            })),
+          })
+        } else {
+          slots.push({
+            failure: { ...identify(entry), outcome: { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` } },
+          })
+        }
+        continue
+      }
+      const state = fiber.state
+      if (state === FIBER_ACTIVE) continue
+      if (state === FIBER_FAILED) {
+        hasPending = true
+        slots.push({
+          pending: fiber.await().then(
+            () => ({}),
+            (error: unknown) => {
+              retainAssembledRejection(error)
+              rejectionReasons.push(error)
+              return { failure: { ...identify(entry), outcome: { kind: 'failed', error } } }
+            },
+          ),
+        })
+        continue
+      }
+      if (state === FIBER_PENDING) {
+        const missing = Object.keys(fiber.inject).filter(service => fiber.ctx.get(service) === undefined)
+        slots.push({
+          failure: {
+            ...identify(entry),
+            outcome: { kind: 'pending', missing },
+          },
+        })
+      } else {
+        slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error: `fiber state ${String(state)}` } } })
+      }
+    }
+    const resolved = hasPending
+      ? await Promise.all(slots.map(slot => slot.pending ?? Promise.resolve(slot)))
+      : slots
+    const failures: InactiveEntry[] = []
+    for (const item of resolved) {
+      if (item.failure !== undefined) failures.push(item.failure)
+    }
+    failures.push(...rejectedOptions(ctx))
+    if (rejectionReasons.length > 0) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    return failures
+  } finally {
+    for (const reason of rejectionReasons) releaseAssembledRejection(reason)
+  }
 }
 
 /** Render one failed plugin's original error and activation phase. */

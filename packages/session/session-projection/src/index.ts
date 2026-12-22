@@ -656,7 +656,7 @@ export class SessionProjectionRegistry extends Service {
     // them, so only the event at the log watermark labels a frame.
     if (event.seq !== session.seq - 1) return
     const observed = this.listeners.size > 0 || this.eventListeners.size > 0
-    const changes: { key: Extract<keyof SessionProjectionMap, string>; val: unknown }[] = []
+    let changes: { key: Extract<keyof SessionProjectionMap, string>; val: unknown }[] | undefined
     const view = session.readonlyView()
     try {
       for (const registration of this.viewCells.values()) {
@@ -681,6 +681,7 @@ export class SessionProjectionRegistry extends Service {
             if (!Object.is(views[0], views[1])) {
               const key = registration.def.key as Extract<keyof SessionProjectionMap, string>
               const value = wire.viewSchema.parse(views[1])
+              if (changes === undefined) changes = []
               changes.push({ key, val: value })
               for (const listener of this.listeners) {
                 listener(session, key, value, event.seq)
@@ -694,7 +695,7 @@ export class SessionProjectionRegistry extends Service {
         // value for the next state change.
       }
     } finally {
-      if (changes.length > 0) {
+      if (changes !== undefined) {
         for (const listener of this.eventListeners) {
           listener(session, changes, event.seq)
         }

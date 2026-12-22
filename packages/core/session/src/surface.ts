@@ -322,6 +322,7 @@ export function assertSourceEventReferences(
   if (event.type === 'assistant/message' && raw !== undefined) {
     throw new Error('assistant/message embeds its source stream and cannot carry sourceEventSeqs')
   }
+  if (raw === undefined && shadowedSeqs.length === 0) return
   const sources = new Set<SessionSeq>()
   if (raw !== undefined) {
     if (!Array.isArray(raw)) {
