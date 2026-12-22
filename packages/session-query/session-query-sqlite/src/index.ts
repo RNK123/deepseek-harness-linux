@@ -880,13 +880,12 @@ function observeSession(
   events: readonly SessionEvent[],
 ): ObservedSession {
   const detachedHeader = structuredClone(header)
-  const detachedEvents = events.map(event => structuredClone(event))
   return {
     header: detachedHeader,
     inheritedEventCount,
-    documents: buildSessionEventSearchDocuments(detachedHeader.id, detachedEvents),
+    documents: buildSessionEventSearchDocuments(detachedHeader.id, events),
     fingerprint: createHash('sha256')
-      .update(JSON.stringify({ header: detachedHeader, inheritedEventCount, events: detachedEvents }))
+      .update(JSON.stringify({ header: detachedHeader, inheritedEventCount, events }))
       .digest('base64url'),
   }
 }

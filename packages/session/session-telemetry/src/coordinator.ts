@@ -206,8 +206,8 @@ export class SessionTelemetryCoordinator {
         time: event.time,
         severity: severityOf(event),
         attributes,
-        // The canonical event object is mutable and the backend serializes
-        // later; append-time validation guarantees this clone cannot throw.
+        // Canonical events are deeply frozen; clone so redaction listeners and
+        // backends receive a detached mutable copy without affecting the log.
         body: structuredClone(data),
       }),
       seq: event.seq,
