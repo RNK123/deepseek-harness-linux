@@ -11,6 +11,7 @@ type Parts = Set<string | undefined>
 interface GroupSource<Data> {
   readonly observable: ObservableSnapshot<GroupSnapshot<Data> | undefined>
   readonly publication: SnapshotStore<GroupSnapshot<Data> | undefined>
+  subscribers: number
 }
 
 interface GroupChanges<Data> {
@@ -56,13 +57,36 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
     let source = this.sources.get(key)
     if (source === undefined) {
       const publication = createSnapshotStore(this.groups.get(key))
-      source = {
+      const created: GroupSource<Data> = {
         publication,
+        subscribers: 0,
         observable: {
           getSnapshot: () => this.groups.get(key),
-          subscribe: listener => publication.subscribe(listener),
+          subscribe: (listener) => {
+            const current = this.sources.get(key)
+            if (current !== undefined && current !== created) {
+              return current.observable.subscribe(listener)
+            }
+            if (current === undefined) {
+              publication.set(this.groups.get(key))
+              this.sources.set(key, created)
+            }
+            created.subscribers++
+            const unsubscribe = publication.subscribe(listener)
+            let active = true
+            return () => {
+              if (!active) return
+              active = false
+              unsubscribe()
+              created.subscribers--
+              if (created.subscribers === 0 && !this.groups.has(key) && this.sources.get(key) === created) {
+                this.sources.delete(key)
+              }
+            }
+          },
         },
       }
+      source = created
       this.sources.set(key, source)
     }
     return source.observable
@@ -127,8 +151,33 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
       parts.add(reference.groupPart)
     }
 
-    if (replaceReferences || nextRoot !== this.root) {
+    let rootPrefix = 0
+    let rootSuffix = 0
+    if (!replaceReferences && nextRoot !== this.root) {
+      const oldLen = this.root.length
+      const newLen = nextRoot.length
+      const minLen = Math.min(oldLen, newLen)
+      while (rootPrefix < minLen
+        && sameEntry(this.root[rootPrefix] as RenderEntry, nextRoot[rootPrefix] as RenderEntry)) {
+        rootPrefix++
+      }
+      while (rootPrefix + rootSuffix < minLen
+        && sameEntry(
+          this.root[oldLen - 1 - rootSuffix] as RenderEntry,
+          nextRoot[newLen - 1 - rootSuffix] as RenderEntry,
+        )) {
+        rootSuffix++
+      }
+    }
+
+    if (replaceReferences) {
       for (const entry of this.root) if (entry.kind === 'node') removeReference(entry)
+    } else if (nextRoot !== this.root) {
+      const end = this.root.length - rootSuffix
+      for (let index = rootPrefix; index < end; index++) {
+        const entry = this.root[index] as RenderEntry
+        if (entry.kind === 'node') removeReference(entry)
+      }
     }
     for (const key of removes) {
       for (const member of (this.groups.get(key) as GroupSnapshot<Data>).members) removeReference(member)
@@ -139,8 +188,14 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
         for (const member of previous.members) removeReference(member)
       }
     }
-    if (replaceReferences || nextRoot !== this.root) {
+    if (replaceReferences) {
       for (const entry of nextRoot) if (entry.kind === 'node') addReference(entry)
+    } else if (nextRoot !== this.root) {
+      const end = nextRoot.length - rootSuffix
+      for (let index = rootPrefix; index < end; index++) {
+        const entry = nextRoot[index] as RenderEntry
+        if (entry.kind === 'node') addReference(entry)
+      }
     }
     for (const [key, next] of upserts) {
       if (replaceReferences || this.groups.get(key)?.members !== next.members) {
@@ -155,6 +210,8 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
     for (const key of removes) {
       this.groups.delete(key)
       this.dirty.add(key)
+      const source = this.sources.get(key)
+      if (source !== undefined && source.subscribers === 0) this.sources.delete(key)
     }
     for (const [key, next] of upserts) {
       if (this.groups.get(key) === next) continue
@@ -169,7 +226,15 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
   publish(): void {
     const keys = [...this.dirty]
     this.dirty.clear()
-    for (const key of keys) this.sources.get(key)?.publication.set(this.groups.get(key))
+    for (const key of keys) {
+      const source = this.sources.get(key)
+      if (source === undefined) continue
+      const current = this.groups.get(key)
+      source.publication.set(current)
+      if (current === undefined && source.subscribers === 0 && this.sources.get(key) === source) {
+        this.sources.delete(key)
+      }
+    }
   }
 
   /** Remove grouping without deleting its source Nodes; publication remains deferred. */
@@ -179,6 +244,9 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
       /* v8 ignore next -- an empty replacement never reads a Node reference. */
       () => undefined,
     )
+    for (const [key, source] of this.sources) {
+      if (source.subscribers === 0) this.sources.delete(key)
+    }
   }
 
   private collectRootGroups(entries: readonly RenderEntry[]): Set<GroupKey> {
