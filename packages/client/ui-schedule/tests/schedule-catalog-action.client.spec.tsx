@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ScheduleRecord, ScheduleCatalogEntry, ScheduleId } from '@deepseek-ai/dsh-schedule/client'
@@ -15,6 +15,7 @@ import {
   zoneLabel,
   type FrequencyTranslator,
 } from '../src/client/schedule-format.ts'
+import { loadCronFormatter } from '../src/client/lazy-cron.ts'
 import {
   ScheduleCatalogAction,
   type ScheduleCatalogActionProps,
@@ -30,6 +31,10 @@ const START = Date.parse('2026-08-25T12:00:00.000Z')
 const CREATED = '2026-08-24T12:00:00.000Z'
 
 type Entry = ScheduleCatalogEntry
+
+beforeAll(async () => {
+  await loadCronFormatter()
+})
 
 beforeEach(() => {
   vi.useFakeTimers()

@@ -121,7 +121,7 @@ describe('HtmlBody', () => {
     expect(h.read).not.toHaveBeenCalled()
     interactive = false
     view.rerender(preview())
-    const staticFrame = screen.getByTitle(en.frame)
+    const staticFrame = await screen.findByTitle(en.frame)
     expect(staticFrame.getAttribute('sandbox')).toBe('')
     expect(release).toHaveBeenCalledOnce()
     act(() => { dependency.set(metadata('asset-v3')) })
@@ -138,7 +138,7 @@ describe('HtmlBody', () => {
     const initial = props('<h1>Preview</h1><script src="./script.js"></script><p>Static content</p>')
     const basic = { ...initial, useInteractivePreview: ((select: (enabled: boolean) => unknown) => select(false)) as HtmlBodyProps['useInteractivePreview'] }
     const view = render(<HtmlBody {...basic} />)
-    const frame = screen.getByTitle(en.frame)
+    const frame = await screen.findByTitle(en.frame)
     expect(frame.getAttribute('name')).toBe(`dsh-sidebar-html-${TAB_ID}`)
     expect(frame.getAttribute('sandbox')).toBe('')
     expect(frame.getAttribute('srcdoc')).toContain("default-src 'none'")
@@ -171,7 +171,7 @@ describe('HtmlBody', () => {
       readRelated,
     }
     const view = render(<HtmlBody {...scripted} />)
-    expect(screen.getByTitle(en.frame).getAttribute('sandbox')).toBe('')
+    expect((await screen.findByTitle(en.frame)).getAttribute('sandbox')).toBe('')
     expect(readRelated).not.toHaveBeenCalled()
     act(() => { host.publish({ status: 'ready', value: { enabled: false } }) })
     expect(screen.getByTitle(en.frame).getAttribute('sandbox')).toBe('')
