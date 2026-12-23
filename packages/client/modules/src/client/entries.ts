@@ -137,7 +137,17 @@ export class ClientEntries {
       }
       // The registry must be installed and its iframe factory registered before an isolated bundle executes.
       if (manifest.modules.some(row => row.isolation.script)) {
-        await Promise.all(manifest.plugins.filter(row => ISOLATED_REALM_PROVIDER_ROWS.includes(row.id)).map(create))
+        const providerIds = new Set(ISOLATED_REALM_PROVIDER_ROWS)
+        const isolatedIds = new Set(manifest.modules.filter(row => row.isolation.script).map(row => row.id))
+        // Overlap main-realm bundle arrival with isolated-realm provider activation; execution stays gated below.
+        for (const row of manifest.plugins) {
+          if (!providerIds.has(row.id) && !isolatedIds.has(row.id)) {
+            void this.modules.prefetch(row.id).catch((error: unknown) => {
+              loader.ctx.logger.debug?.('client-modules: prefetch deferred for %s: %s', row.id, failureText(error))
+            })
+          }
+        }
+        await Promise.all(manifest.plugins.filter(row => providerIds.has(row.id)).map(create))
         await loader.await()
       }
       await Promise.all(manifest.plugins.filter(row => !this.managed.has(row.id)).map(create))

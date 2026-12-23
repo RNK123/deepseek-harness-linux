@@ -29,8 +29,20 @@ import { installPluginReference } from './plugin-reference.ts'
 // Type-only: the forwarded events' own declaration (`$on`'s key face resolves
 // through the owning package's client-safe types subpath).
 import type {} from '@deepseek-ai/dsh-plugin-manager/types'
+import { createElement, lazy, Suspense, type ComponentProps } from 'react'
 import { BundleFeaturePreview, PluginDetailShell } from './PluginDetailShell.tsx'
-import { PluginEnableButton, PluginManagerPage } from './PluginManagerPage.tsx'
+import type { PluginEnableButton as PluginEnableButtonType, PluginManagerPage as PluginManagerPageType } from './PluginManagerPage.tsx'
+
+const LazyPluginManagerPage = lazy(() => import('./PluginManagerPage.tsx').then(m => ({ default: m.PluginManagerPage })))
+const LazyPluginEnableButton = lazy(() => import('./PluginManagerPage.tsx').then(m => ({ default: m.PluginEnableButton })))
+
+function PluginManagerPage(props: ComponentProps<typeof PluginManagerPageType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyPluginManagerPage, props))
+}
+
+function PluginEnableButton(props: ComponentProps<typeof PluginEnableButtonType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyPluginEnableButton, props))
+}
 import { PluginRefreshToast, type PluginRefreshToastFace } from './PluginRefreshToast.tsx'
 import { PluginsPanelIcon } from './PluginsPanelIcon.tsx'
 import { configLedgerSource } from './config-ledger.ts'
