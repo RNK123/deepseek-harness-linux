@@ -47,7 +47,9 @@ jobs:
       - uses: actions/setup-node@v7.0.0
         with:
           node-version: '^24.22.3'
-          cache: 'pnpm'
+          # Do not enable cache: 'pnpm' here. When upstream is already current,
+          # pnpm install is skipped, the pnpm store never exists, and the
+          # setup-node post step fails the whole run while saving the cache.
 
       - name: Find the newest upstream release
         id: upstream
