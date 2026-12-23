@@ -7,6 +7,8 @@
  */
 
 import { createHash } from 'node:crypto'
+import { promisify } from 'node:util'
+import { brotliCompress, gzip, constants as zlibConstants } from 'node:zlib'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -160,10 +162,78 @@ interface ComboResource {
   bundle: Buffer
 }
 
-/** One lazily materialized immutable response body. */
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
+const COMPRESSION_THRESHOLD_BYTES = 1024
+const BROTLI_COMBO_QUALITY = 5
+const GZIP_COMBO_LEVEL = 6
+
+type ComboEncoding = 'br' | 'gzip'
+
+/** Pick the preferred supported content coding from an Accept-Encoding header. */
+function negotiateComboEncoding(header: string | null): ComboEncoding | undefined {
+  if (header === null || header === '') return undefined
+  let best: ComboEncoding | undefined
+  let bestQ = 0
+  let wildcardQ = 0
+  const explicit = new Set<string>()
+  for (const part of header.split(',')) {
+    const [rawName = '', ...params] = part.split(';')
+    const name = rawName.trim().toLowerCase()
+    if (name === '') continue
+    let q = 1
+    for (const param of params) {
+      const [key = '', value = ''] = param.split('=')
+      if (key.trim().toLowerCase() === 'q') {
+        const parsed = Number.parseFloat(value.trim())
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0
+      }
+    }
+    if (name === '*') {
+      wildcardQ = q
+      continue
+    }
+    explicit.add(name)
+    if ((name === 'br' || name === 'gzip') && q > 0) {
+      if (q > bestQ || (q === bestQ && name === 'br')) {
+        best = name
+        bestQ = q
+      }
+    }
+  }
+  if (best !== undefined) return best
+  if (wildcardQ > 0) {
+    if (!explicit.has('br')) return 'br'
+    if (!explicit.has('gzip')) return 'gzip'
+  }
+  return undefined
+}
+
+/** One lazily materialized immutable response body with per-encoding compressed cache. */
 interface LazyResponse {
   contentType: string
   body: () => Promise<Buffer>
+  compressed?: Map<ComboEncoding, Promise<{ encoded: boolean; body: Buffer }>>
+}
+
+function compressedBody(response: LazyResponse, encoding: ComboEncoding): Promise<{ encoded: boolean; body: Buffer }> {
+  const cache = response.compressed ?? (response.compressed = new Map())
+  const existing = cache.get(encoding)
+  if (existing !== undefined) return existing
+  const pending = response.body().then(async (raw) => {
+    if (raw.byteLength < COMPRESSION_THRESHOLD_BYTES) return { encoded: false, body: raw }
+    const body = encoding === 'br'
+      ? await brotliCompressAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_COMBO_QUALITY } })
+      : await gzipAsync(raw, { level: GZIP_COMBO_LEVEL })
+    return { encoded: true, body }
+  })
+  pending.catch((error: unknown) => {
+    // Drop failed compression promises so a transient error is not pinned forever.
+    if (cache.get(encoding) === pending) cache.delete(encoding)
+    void error
+  })
+  cache.set(encoding, pending)
+  return pending
 }
 
 /** Fields shared by every generated combo plan. */
@@ -760,7 +830,12 @@ export class ClientModuleRegistry extends Service {
    * @returns the exact response also exposed by the optional Web route.
    */
   async fetchBundle(request: Request): Promise<Response> {
-    const resource = await this.bundleResource(request.method, request.url, request.headers.get('if-none-match') ?? undefined)
+    const resource = await this.bundleResource(
+      request.method,
+      request.url,
+      request.headers.get('if-none-match') ?? undefined,
+      request.headers.get('accept-encoding'),
+    )
     const body = resource.body === undefined ? null
       : resource.body instanceof Readable ? transforStreamBody(resource.body) : heldBody(resource.body)
     return new Response(body, {
@@ -1308,7 +1383,12 @@ export class ClientModuleRegistry extends Service {
    * combo or its map, a prior startup generation, or a current-revision
    * package-local chunk, in that order, and otherwise 404.
    */
-  private async bundleResource(method: string | undefined, url: string, ifNoneMatch: string | undefined): Promise<{
+  private async bundleResource(
+    method: string | undefined,
+    url: string,
+    ifNoneMatch: string | undefined,
+    acceptEncoding: string | null = null,
+  ): Promise<{
     status: number
     headers?: Record<string, string>
     body?: Buffer | Readable
@@ -1325,10 +1405,25 @@ export class ClientModuleRegistry extends Service {
       ?? this.previousBatchResponses.get(resourceUrl)
       ?? this.chunkResponse(requestUrl)
     if (response !== undefined) {
+      const isSourceMap = response.contentType.startsWith('application/json')
+      const encoding = isSourceMap ? undefined : negotiateComboEncoding(acceptEncoding)
+      const headers: Record<string, string> = {
+        'content-type': response.contentType,
+        'cache-control': IMMUTABLE_CACHE,
+        ...(isSourceMap ? {} : { vary: 'Accept-Encoding' }),
+      }
+      if (method === 'HEAD') {
+        return { status: 200, headers }
+      }
+      if (encoding !== undefined) {
+        const result = await compressedBody(response, encoding)
+        if (result.encoded) headers['content-encoding'] = encoding
+        return { status: 200, headers, body: result.body }
+      }
       return {
         status: 200,
-        headers: { 'content-type': response.contentType, 'cache-control': IMMUTABLE_CACHE },
-        ...(method === 'HEAD' ? {} : { body: await response.body() }),
+        headers,
+        body: await response.body(),
       }
     }
     // Anything else under /plugins (including unadvertised combinations and

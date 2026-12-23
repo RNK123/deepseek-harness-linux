@@ -20,10 +20,20 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import { auxiliaryActions } from './AuxiliaryModels.tsx'
 import { registerPluginModels } from './PluginModels.tsx'
-import { ModelsSection } from './ModelsSection.tsx'
-import type { ModelsSectionInjected } from './ModelsSection.tsx'
-import { DeepSeekOnboardingDialog } from './DeepSeekOnboardingDialog.tsx'
-import type { DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
+import { createElement, lazy, Suspense, type ComponentProps } from 'react'
+import type { ModelsSection as ModelsSectionType, ModelsSectionInjected } from './ModelsSection.tsx'
+import type { DeepSeekOnboardingDialog as DeepSeekOnboardingDialogType, DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
+
+const LazyModelsSection = lazy(() => import('./ModelsSection.tsx').then(m => ({ default: m.ModelsSection })))
+const LazyDeepSeekOnboardingDialog = lazy(() => import('./DeepSeekOnboardingDialog.tsx').then(m => ({ default: m.DeepSeekOnboardingDialog })))
+
+function ModelsSection(props: ComponentProps<typeof ModelsSectionType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyModelsSection, props))
+}
+
+function DeepSeekOnboardingDialog(props: ComponentProps<typeof DeepSeekOnboardingDialogType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyDeepSeekOnboardingDialog, props))
+}
 import { WelcomeNotice } from './WelcomeNotice.tsx'
 import type { WelcomeNoticeInjected } from './WelcomeNotice.tsx'
 import { WelcomeNoticeStore } from './welcome-store.ts'

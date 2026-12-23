@@ -12,6 +12,7 @@ import { createServer as createSecureServer } from 'node:https'
 import { isIP, type AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
+import { createBrotliCompress, constants as zlibConstants } from 'node:zlib'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -186,19 +187,20 @@ export interface Config {
    */
   tls?: TlsConfig
   /** Response compression for socket-backed HTTP requests. @default 'none' */
-  compression?: 'none' | 'gzip'
+  compression?: 'none' | 'gzip' | 'br'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
   compressionLevel?: number
-  /** Minimum known response length eligible for gzip; unknown-length streams are eligible. @default 1024 */
+  /** Minimum known response length eligible for compression; unknown-length streams are eligible. @default 1024 */
   compressionThresholdBytes?: number
 }
 
 const DEFAULT_COMPRESSION = 'none' as const
 const DEFAULT_COMPRESSION_LEVEL = 1
 const DEFAULT_COMPRESSION_THRESHOLD_BYTES = 1024
+const BROTLI_DYNAMIC_QUALITY = 5
 
 interface ResolvedConfig extends Config {
-  compression: 'none' | 'gzip'
+  compression: 'none' | 'gzip' | 'br'
   compressionLevel: number
   compressionThresholdBytes: number
 }
@@ -305,19 +307,157 @@ export function bindUrlHost(host: string): string | undefined {
   return isIP(text) === 6 ? `[${text}]` : text
 }
 
+function isCompressible(request: IncomingMessage, response: ServerResponse): boolean {
+  if (response.getHeader('content-encoding') !== undefined) return false
+  if (response.getHeader('content-range') !== undefined) return false
+  const contentType = response.getHeader('content-type')
+  if (typeof contentType === 'string' && contentType.toLowerCase().startsWith('text/event-stream')) return false
+  if (typeof contentType === 'string' && /^multipart\/form-data(?:;|$)/i.test(contentType)) return true
+  return compressionMiddleware.filter(request, response)
+}
+
+function appendVaryAcceptEncoding(res: ServerResponse): void {
+  const existing = res.getHeader('vary')
+  if (existing === undefined) {
+    res.setHeader('Vary', 'Accept-Encoding')
+    return
+  }
+  const value = Array.isArray(existing) ? existing.join(', ') : String(existing)
+  if (!value.toLowerCase().split(',').some(part => part.trim() === 'accept-encoding')) {
+    res.setHeader('Vary', `${value}, Accept-Encoding`)
+  }
+}
+
+function createBrotliMiddleware(config: ResolvedConfig, gzipMiddleware: NodeMiddleware): NodeMiddleware {
+  return (req, res, next) => {
+    // The Web Worker tunnel has no socket and transfers identity bytes.
+    if ((res as { socket?: unknown }).socket === undefined) {
+      next()
+      return
+    }
+    const encoding = new Negotiator(req).encoding(['br', 'gzip', 'identity'])
+    if (encoding !== 'br') {
+      const forwarded = Object.create(req) as IncomingMessage
+      Object.defineProperty(forwarded, 'headers', {
+        value: { ...req.headers, 'accept-encoding': encoding === 'gzip' ? 'gzip' : 'identity' },
+      })
+      gzipMiddleware(forwarded, res, next)
+      return
+    }
+
+    const origWriteHead = res.writeHead.bind(res)
+    const origWrite = res.write.bind(res)
+    const origEnd = res.end.bind(res)
+    const origOn = res.on.bind(res)
+    const origOff = res.off.bind(res)
+    let decided = false
+    let brotli: ReturnType<typeof createBrotliCompress> | undefined
+
+    const decide = (chunkLength?: number, ended = false): void => {
+      if (decided) return
+      decided = true
+      appendVaryAcceptEncoding(res)
+      const cacheControl = res.getHeader('cache-control')
+      const noTransform = typeof cacheControl === 'string' && /(?:^|,)\s*no-transform\b/i.test(cacheControl)
+      const status = res.statusCode
+      const noBody = req.method === 'HEAD' || status === 204 || status === 304
+      const headerLength = res.getHeader('content-length')
+      const knownLength = typeof headerLength === 'number'
+        ? headerLength
+        : typeof headerLength === 'string' && headerLength !== ''
+          ? Number(headerLength)
+          : ended && chunkLength !== undefined
+            ? chunkLength
+            : undefined
+      const belowThreshold = knownLength !== undefined && Number.isFinite(knownLength) && knownLength < config.compressionThresholdBytes
+      if (noBody || noTransform || belowThreshold || !isCompressible(req, res)) {
+        return
+      }
+      res.setHeader('Content-Encoding', 'br')
+      res.removeHeader('Content-Length')
+      const stream = createBrotliCompress({ params: { [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_DYNAMIC_QUALITY } })
+      stream.on('data', (chunk: Buffer) => {
+        if (!origWrite(chunk)) stream.pause()
+      })
+      origOn('drain', () => { stream.resume() })
+      stream.on('end', () => { origEnd() })
+      stream.on('error', (err) => { res.destroy(err) })
+      res.on('close', () => { if (!stream.destroyed) stream.destroy() })
+      brotli = stream
+    }
+
+    res.on = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+      if (event === 'drain' && brotli !== undefined) {
+        brotli.on('drain', listener)
+        return res
+      }
+      return origOn(event, listener)
+    }) as ServerResponse['on']
+    res.off = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+      if (event === 'drain' && brotli !== undefined) {
+        brotli.off('drain', listener)
+        return res
+      }
+      return origOff(event, listener)
+    }) as ServerResponse['off']
+
+    res.writeHead = ((statusCode: number, statusMessageOrHeaders?: string | OutgoingHttpHeaders | readonly string[], headers?: OutgoingHttpHeaders | readonly string[]) => {
+      res.statusCode = statusCode
+      const headerBag = typeof statusMessageOrHeaders === 'object' && statusMessageOrHeaders !== null && !Array.isArray(statusMessageOrHeaders)
+        ? statusMessageOrHeaders
+        : typeof headers === 'object' && headers !== null && !Array.isArray(headers)
+          ? headers
+          : undefined
+      if (headerBag !== undefined) {
+        for (const [key, value] of Object.entries(headerBag)) {
+          if (value !== undefined) res.setHeader(key, value)
+        }
+      }
+      decide()
+      return typeof statusMessageOrHeaders === 'string'
+        ? origWriteHead(statusCode, statusMessageOrHeaders)
+        : origWriteHead(statusCode)
+    }) as ServerResponse['writeHead']
+
+    res.write = ((chunk: unknown, encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void), cb?: (error: Error | null | undefined) => void) => {
+      decide()
+      if (brotli === undefined) {
+        return origWrite(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+      }
+      return brotli.write(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+    }) as ServerResponse['write']
+
+    res.end = ((chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void) => {
+      const len = chunk === undefined || chunk === null
+        ? 0
+        : typeof chunk === 'string'
+          ? Buffer.byteLength(chunk, typeof encodingOrCb === 'string' ? encodingOrCb : 'utf8')
+          : chunk instanceof Uint8Array
+            ? chunk.byteLength
+            : undefined
+      decide(len, true)
+      if (brotli === undefined) {
+        return origEnd(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+      }
+      if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+        brotli.end(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+      } else {
+        brotli.end(typeof chunk === 'function' ? chunk : undefined)
+      }
+      return res
+    }) as ServerResponse['end']
+
+    next()
+  }
+}
+
 function createGzipMiddleware(config: ResolvedConfig): NodeMiddleware {
   // `compression` is typed for Express, but its runtime uses only the
   // node:http request and response members supplied here.
   const middleware = compressionMiddleware({
     level: config.compressionLevel,
     threshold: config.compressionThresholdBytes,
-    filter(request, response) {
-      if (response.getHeader('content-range') !== undefined) return false
-      const contentType = response.getHeader('content-type')
-      if (typeof contentType === 'string' && contentType.toLowerCase().startsWith('text/event-stream')) return false
-      if (typeof contentType === 'string' && /^multipart\/form-data(?:;|$)/i.test(contentType)) return true
-      return compressionMiddleware.filter(request, response)
-    },
+    filter: isCompressible,
   }) as NodeMiddleware
 
   return (req, res, next) => {
@@ -440,7 +580,7 @@ export class WebServer extends Service {
       certFile: z.string().required(),
       keyFile: z.string().required(),
     }).default(undefined as never),
-    compression: z.union([z.const('none'), z.const('gzip')]).default(DEFAULT_COMPRESSION),
+    compression: z.union([z.const('none'), z.const('gzip'), z.const('br')]).default(DEFAULT_COMPRESSION),
     compressionLevel: z.number().step(1).min(0).max(9).default(DEFAULT_COMPRESSION_LEVEL),
     compressionThresholdBytes: z.natural().default(DEFAULT_COMPRESSION_THRESHOLD_BYTES),
   })
@@ -469,7 +609,10 @@ export class WebServer extends Service {
     const resolved = config as ResolvedConfig
     // Schemastery passes an explicit `tls: null` through; only a real object serves TLS.
     this.tlsConfig = resolved.tls ?? undefined
-    this.gzip = resolved.compression === 'gzip' ? createGzipMiddleware(resolved) : undefined
+    const gzip = resolved.compression === 'none' ? undefined : createGzipMiddleware(resolved)
+    this.gzip = resolved.compression === 'br' && gzip !== undefined
+      ? createBrotliMiddleware(resolved, gzip)
+      : gzip
   }
 
   /** The listening port (the OS-assigned value when config.port is 0), or `undefined` before `listen` binds. */
