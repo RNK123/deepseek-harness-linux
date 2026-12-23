@@ -27,6 +27,7 @@ export {
   PROFILE_COMPATIBILITY_FILENAME, readProfileCompatibility, readProfileVersionExemptions,
   setProfileVersionExemption, validatePluginVersionExemption, type ProfileCompatibility,
 } from './profile-compatibility.ts'
+import { clonePlain } from './clone-plain.ts'
 import { prepareProfilePatches } from './compatibility-preflight.ts'
 import { ProfileRuntimeResolution, type RuntimeResolution } from './profile.ts'
 import { ResolutionRestartRequired } from './profile-resolution/resolver.ts'
@@ -377,7 +378,7 @@ async function recompose(
       const topmost = dropped.filter(row => !ids.has(row.parent.ctx.fiber.entry?.options.id as string))
       // The Loader marks the options of a row it stops, so the copy taken before is the one restored.
       stopped = topmost.map(row => ({
-        group: row.parent, options: structuredClone(row.options),
+        group: row.parent, options: clonePlain(row.options),
         index: row.parent.data.indexOf(row.options),
       }))
       if (topmost.length > 0) {
@@ -610,7 +611,7 @@ function loadCachedPatches(
       && cached.size === stat.size
       && cached.ino === stat.ino
     ) {
-      return structuredClone(cached.patches)
+      return clonePlain(cached.patches)
     }
   }
   let content: string
@@ -630,7 +631,7 @@ function loadCachedPatches(
       patches,
     })
   }
-  return structuredClone(patches)
+  return clonePlain(patches)
 }
 
 /**
@@ -779,12 +780,12 @@ export function renderConfigDump(
   // assigns them first and every prefix reuses them. Composition holds a
   // supplied `config` array by reference and appends later inserts to it, so
   // that run reads copies of the arrays, and each snapshot composes its own clone.
-  const patches = structuredClone(layers.flatMap(layer => layer.patches))
+  const patches = clonePlain(layers.flatMap(layer => layer.patches))
   applyEntryPatches(base, patches.map(patch => Array.isArray(patch.config) ? { ...patch, config: patch.config.slice() } : patch))
   const ends: number[] = []
   for (const layer of layers) ends.push((ends.at(-1) ?? 0) + layer.patches.length)
   const snapshot = (count: number, warnings: string[]): ReturnType<typeof applyEntryPatches>['data'] => {
-    return applyEntryPatches(base, structuredClone(patches.slice(0, ends[count - 1])), (message: string, ...args: unknown[]) => {
+    return applyEntryPatches(base, clonePlain(patches.slice(0, ends[count - 1])), (message: string, ...args: unknown[]) => {
       // The include logs through cordis's printf-style logger (`%C` = code); a
       // dump has no logger, so substitute inline for a plain line.
       let index = 0
