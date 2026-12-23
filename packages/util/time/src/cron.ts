@@ -1,6 +1,5 @@
 /** Strict five-field Cron parsing and bounded, zone-aware occurrence arithmetic. */
-import type { Temporal } from '@js-temporal/polyfill'
-import { getTemporal } from './temporal.ts'
+import { Temporal } from '@js-temporal/polyfill'
 import { MAX_FOUR_DIGIT_YEAR_MS, MIN_FOUR_DIGIT_YEAR_MS, canonicalizeTimeZone, isFourDigitYearInstant, resolveLocalInstant } from './instant.ts'
 import { RecurrenceInputError, parseRecurrence, recurrenceDecision } from './recurrence.ts'
 import type { RecurrenceOccurrence, RecurrenceResult } from './recurrence.ts'
@@ -10,7 +9,7 @@ export const CRON_SEARCH_HORIZON_YEARS = 400
 
 /** Project an explicit instant into a calendar date in the rule's zone. */
 function localDate(epoch: number, timeZone: string): Temporal.PlainDate {
-  return getTemporal().Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).toPlainDate()
+  return Temporal.Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).toPlainDate()
 }
 
 /** Recognize one of the rule's explicit ISO weekdays on a local calendar date. */
@@ -349,7 +348,7 @@ function* cronTimes(parsed: CronFields, reverse = false): Generator<number> {
 function nextCronTarget(parsed: CronFields, timeZone: string, floor: number): string | undefined {
   const matches = cronDateMatch(parsed)
   const months = new Set(parsed.months)
-  const localFloor = getTemporal().Instant.fromEpochMilliseconds(floor).toZonedDateTimeISO(timeZone)
+  const localFloor = Temporal.Instant.fromEpochMilliseconds(floor).toZonedDateTimeISO(timeZone)
   const firstDate = localFloor.toPlainDate()
   let date = firstDate
   // The floor's own local wall clock, so the first date converts only candidates
@@ -357,8 +356,8 @@ function nextCronTarget(parsed: CronFields, timeZone: string, floor: number): st
   const floorMinute = localFloor.hour * 60 + localFloor.minute
   const ceiling = localDate(MAX_FOUR_DIGIT_YEAR_MS, 'UTC').add({ days: 1 })
   const horizon = date.add({ years: CRON_SEARCH_HORIZON_YEARS })
-  const lastDate = getTemporal().PlainDate.compare(horizon, ceiling) < 0 ? horizon : ceiling
-  while (getTemporal().PlainDate.compare(date, lastDate) <= 0) {
+  const lastDate = Temporal.PlainDate.compare(horizon, ceiling) < 0 ? horizon : ceiling
+  while (Temporal.PlainDate.compare(date, lastDate) <= 0) {
     if (!months.has(date.month)) {
       date = date.add({ months: 1 }).with({ day: 1 })
       continue
@@ -406,8 +405,8 @@ function latestCronOccurrence(
   // negative offset can still resolve a due local minute dated before the UTC floor.
   const floorDate = localDate(MIN_FOUR_DIGIT_YEAR_MS, timeZone)
   const horizon = date.subtract({ years: CRON_SEARCH_HORIZON_YEARS })
-  const firstDate = getTemporal().PlainDate.compare(horizon, floorDate) > 0 ? horizon : floorDate
-  while (getTemporal().PlainDate.compare(date, firstDate) >= 0) {
+  const firstDate = Temporal.PlainDate.compare(horizon, floorDate) > 0 ? horizon : floorDate
+  while (Temporal.PlainDate.compare(date, firstDate) >= 0) {
     if (!months.has(date.month)) {
       date = date.with({ day: 1 }).subtract({ days: 1 })
       continue

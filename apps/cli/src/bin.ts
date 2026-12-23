@@ -26,8 +26,8 @@ export type RunCliOptions = Pick<RunProfileOptions, 'packageManager'> & {
  */
 export async function runCli(options: RunCliOptions = {}): Promise<void> {
   // Enable Node's built-in compile cache before loading the profile runtime graph;
-  // optional chaining keeps older Node versions safe and respects NODE_DISABLE_COMPILE_CACHE.
-  module.enableCompileCache?.()
+  // respects NODE_DISABLE_COMPILE_CACHE and requires the repo Node floor (>=24.22.3).
+  module.enableCompileCache()
   const version = getDshRuntimeVersion()
   const { manageDesktopProfile, ...profileOptions } = options
   const invocation = parseDshArgs(process.argv.slice(2), version, manageDesktopProfile)

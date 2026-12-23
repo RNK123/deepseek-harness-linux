@@ -23,8 +23,7 @@ function cloneValue<T>(value: T, depth: number): T {
   }
   const out: Record<string, unknown> = proto === null ? Object.create(null) as Record<string, unknown> : {}
   const keys = Object.keys(value)
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]
+  for (const key of keys) {
     out[key] = cloneValue((value as Record<string, unknown>)[key], depth + 1)
   }
   return out as T

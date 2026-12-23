@@ -117,11 +117,14 @@ export class DomainFacility {
       }
       const unit = await backend.kv.open(descriptorOf(spec))
       try {
+        const tables = new Map<string, RecordMap>()
+        let storedGlobal: unknown
         if (isLazyPerRecordUnit(unit)) {
           const lazy = await unit.loadLazy(async (table, key, raw) => {
             const tableSpec = spec.tables[table]
+            if (tableSpec === undefined) return false
             try {
-              tableSpec.valueSchema.parse(raw)
+              parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
               return true
             } catch (error) {
               if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) {
@@ -135,25 +138,50 @@ export class DomainFacility {
               return false
             }
           })
-          const tables = new Map<string, Map<string, unknown>>()
           for (const [table, tableSpec] of Object.entries(spec.tables)) {
             const recordKeys = lazy.tables[table] ?? new Set<string>()
-            const records = new Map<string, unknown>()
-            for (const key of recordKeys) {
+            tables.set(table, new LazyRecordMap(recordKeys, (key) => {
               const raw = unit.readRecordSync(table, key)
-              if (raw === undefined) continue
-              const parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+              if (raw === undefined) return undefined
+              return parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+            }))
+          }
+          storedGlobal = lazy.global
+        } else {
+          const snapshot = await unit.loadAll()
+          for (const [table, tableSpec] of Object.entries(spec.tables)) {
+            const records = new Map<string, unknown>()
+            for (const [key, raw] of Object.entries(snapshot.tables[table] ?? {})) {
+              let parsed: unknown
+              try {
+                parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+              } catch (error) {
+                // Backup-and-skip policy (disposable derived data): move the record's
+                // document aside, log the concrete failure, and open without the
+                // record. Backends that cannot move a document keep the loud path.
+                if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) throw error
+                const moved = await unit.backupRecord(table, key)
+                // parseRecord always wraps the zod failure as the cause.
+                this.ctx.logger.error(
+                  `domain '${spec.name}': stored record '${key}' in table '${table}' failed schema validation; `
+                  + `moved to '${moved}' and treated as absent. Cause: ${String((error as DomainError).cause)}`,
+                )
+                continue
+              }
               records.set(key, parsed)
             }
             tables.set(table, records)
           }
-          const storedGlobal = lazy.global
-          const globalSpec = spec.global
-          const globalValue = globalSpec === undefined
-            ? undefined
-            : storedGlobal === null
-              ? globalSpec.initial
-              : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(storedGlobal))
+          storedGlobal = snapshot.global
+        }
+        // A null stored global means "never written": serve `initial` without
+        // materializing it — the first `set` writes.
+        const globalSpec = spec.global
+        const globalValue = globalSpec === undefined
+          ? undefined
+          : storedGlobal === null
+            ? globalSpec.initial
+            : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(storedGlobal))
         // The onClosed hook runs strictly after teardown completes: writes
         // landing during the drain still emit domain/changed, and the name
         // frees up for reopening only once the domain is fully closed.

@@ -975,6 +975,14 @@ export class ClientModuleRegistry extends Service {
     for (const [resourceUrl, response] of this.responses) {
       if (this.chunkRequest(new URL(resourceUrl, 'http://x')) !== undefined) responses.set(resourceUrl, response)
     }
+    for (const record of this.table.values()) {
+      const prefix = `/plugins/??${record.entry.id}/`
+      for (const suffix of [`client.js&rev=${record.entry.rev}`, `client.js.map&rev=${record.entry.rev}`]) {
+        const url = `${prefix}${suffix}`
+        const existing = this.responses.get(url)
+        if (existing !== undefined) responses.set(url, existing)
+      }
+    }
     this.singleCombosBuilt = false
     this.previousBatchResponses = this.batchResponses
     this.batchResponses = batchResponses
