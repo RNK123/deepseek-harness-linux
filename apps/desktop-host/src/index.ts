@@ -89,7 +89,7 @@ async function main(): Promise<void> {
   const dragReads = new Map<number, AbortController>()
   const dragTasks = new Set<Promise<void>>()
   const control: {
-    updateTasks?: (action: 'inspect' | 'lock' | 'unlock') => Promise<boolean>
+    updateTasks?: ReturnType<typeof import('./update-tasks.ts').installDesktopUpdateTaskControl>
     quitInspection?: () => Promise<DesktopQuitInspection>
   } = {}
   const stop = (): Promise<void> => stopping ??= (async () => {
