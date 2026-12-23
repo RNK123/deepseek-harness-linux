@@ -1,7 +1,7 @@
 /** Workspace caption menu labels and native popup anchors, isolated from the Web client. */
 import { ipcRenderer } from 'electron'
 import { DESKTOP_IPC } from './ipc.ts'
-import { resolveDesktopLocale } from './locale.ts'
+import { resolveCaptionMenuLabels } from './caption-locale.ts'
 
 /**
  * Mount the workspace caption menubar without moving focus out of the active editor.
@@ -101,7 +101,7 @@ export function installCaptionMenu(): { update(): void; dispose(): void } {
   observer.observe(document.body, { childList: true, subtree: true })
   mount()
   const update = (): void => {
-    const { messages } = resolveDesktopLocale(document.documentElement.lang)
+    const messages = resolveCaptionMenuLabels(document.documentElement.lang)
     bar.setAttribute('aria-label', messages.menuBar)
     buttons[0].textContent = messages.application
     buttons[1].textContent = messages.edit
