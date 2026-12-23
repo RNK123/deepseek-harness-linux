@@ -277,7 +277,8 @@ export class SettingsForms extends Service {
   }
 
   private invalidate(): void {
-    if (this.scheduled || this.closed) return
+    // No consumer has read a baseline revision yet, so eager describe() work on cold boot would produce no visible change.
+    if (this.revisions.size === 0 || this.scheduled || this.closed) return
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false

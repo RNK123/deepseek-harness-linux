@@ -95,10 +95,11 @@ const RESERVED_WORDS = ['prototype', 'then']
 // - is a number string (0, 1, 2, ...)
 // - starts with `_`
 function isSpecialProperty(prop: string | symbol): prop is symbol {
-  return typeof prop === 'symbol'
-    || RESERVED_WORDS.includes(prop)
-    || parseInt(prop).toString() === prop
-    || prop.startsWith('_')
+  if (typeof prop === 'symbol') return true
+  if (RESERVED_WORDS.includes(prop) || prop.startsWith('_')) return true
+  if (prop.length === 0) return false
+  const first = prop.charCodeAt(0)
+  return ((first >= 48 && first <= 57) || first === 45) && parseInt(prop).toString() === prop
 }
 
 /** Context property definition known by the reflection service. */

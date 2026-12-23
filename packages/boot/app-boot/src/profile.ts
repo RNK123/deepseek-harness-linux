@@ -498,10 +498,11 @@ function insertedPackageNames(patches: readonly PatchOptions[]): Set<string> {
  * up, except to describe two layers that bind the same name and declare different ranges for it.
  */
 function mergeBundlePlugins(profile: Profile): { plugins: BundlePlugin[]; warnings: string[] } {
+  const cache = createTraversalCache()
   const selected = new Map<string, { layer: ProfileLayer; range: string }>()
   const warnings: string[] = []
   for (const layer of profile.layers) {
-    const manifest = readPackageManifest(join(layer.packageDir, 'package.json'))
+    const manifest = readPackageManifest(join(layer.packageDir, 'package.json'), cache)
     const declared = { ...manifest.optionalDependencies, ...manifest.dependencies }
     for (const name of insertedPackageNames(layer.patches)) {
       const range = Object.hasOwn(declared, name) ? declared[name] : undefined
@@ -509,7 +510,7 @@ function mergeBundlePlugins(profile: Profile): { plugins: BundlePlugin[]; warnin
       const first = selected.get(name)
       if (first === undefined) selected.set(name, { layer, range })
       // Bundles that declare the same range are taken to reach the same copy, without reading the disk.
-      else if (first.range !== range) warnings.push(...bundlePluginConflict(name, first.layer, layer))
+      else if (first.range !== range) warnings.push(...bundlePluginConflict(name, first.layer, layer, cache))
     }
   }
   return {
@@ -519,15 +520,17 @@ function mergeBundlePlugins(profile: Profile): { plugins: BundlePlugin[]; warnin
 }
 
 /** Describe two layers that bind one name and reach different copies of the package; none when they agree. */
-function bundlePluginConflict(name: string, first: ProfileLayer, later: ProfileLayer): string[] {
+function bundlePluginConflict(
+  name: string, first: ProfileLayer, later: ProfileLayer, cache?: TraversalCache,
+): string[] {
   const copy = (layer: ProfileLayer): string | undefined => {
-    const dir = packageDirFromAnchor(join(layer.packageDir, 'package.json'), name)
-    return dir === undefined ? undefined : realModuleDirectory(dir)
+    const dir = packageDirFromAnchor(join(layer.packageDir, 'package.json'), name, cache)
+    return dir === undefined ? undefined : cachedRealModuleDirectory(dir, cache)
   }
   const kept = copy(first)
   const other = copy(later)
   if (kept === undefined || other === undefined || kept === other) return []
-  const version = (dir: string): string => String(readPackageManifest(join(dir, 'package.json')).version)
+  const version = (dir: string): string => String(readPackageManifest(join(dir, 'package.json'), cache).version)
   return [
     `bundle ${JSON.stringify(later.packageName)} resolves plugin ${JSON.stringify(name)} to ${other} (version ${version(other)}), `
     + `but bundle ${JSON.stringify(first.packageName)} already resolved it to ${kept} (version ${version(kept)}); `
