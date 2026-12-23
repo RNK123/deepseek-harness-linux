@@ -132,18 +132,34 @@ async function bootstrapLegacyUnit(descriptor: KvUnitDescriptor, dir: string, st
   }
 }
 
+const IO_CONCURRENCY = 32
+
+async function mapBounded<T, U>(items: readonly T[], worker: (item: T, index: number) => Promise<U>): Promise<U[]> {
+  const result = new Array<U>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(IO_CONCURRENCY, items.length) }, async () => {
+    while (true) {
+      const i = next++
+      if (i >= items.length) return
+      result[i] = await worker(items[i]!, i)
+    }
+  })
+  await Promise.all(workers)
+  return result
+}
+
 /**
  * Read one declared table's record documents into `records`.
  */
 async function loadTableRecords(records: Map<string, unknown>, versions: readonly number[], dir: string): Promise<void> {
   const files = await readdir(dir, { withFileTypes: true })
-  const loaded = await Promise.all(files.map(async (file) => {
+  const loaded = await mapBounded(files, async (file) => {
     if (!file.name.endsWith('.json')) return
     const key = file.name.slice(0, -'.json'.length)
     if (!SAFE_KEY_RE.test(key)) return
     const record = await readRecord(join(dir, file.name), versions)
     if (record !== undefined) return [key, record] as const
-  }))
+  })
   for (const record of loaded) {
     if (record !== undefined) records.set(...record)
   }

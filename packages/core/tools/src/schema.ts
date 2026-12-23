@@ -579,24 +579,41 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
   if (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) {
     throw new Error(`defineTool(${options.name}): timeoutMs must be a positive finite number`)
   }
-  const parameters = parameterSchemaSpecToJsonSchema(options.parameters)
-  const outputSchema = valueSchemaSpecToJsonSchema(options.output.schema)
-  const validate = (args: unknown): string[] => validateJsonSchemaValue(parameters, args, '')
+  let compiledParameters: JsonSchemaNode | undefined
+  let compiledOutputSchema: JsonSchemaNode | undefined
+  const getParameters = (): JsonSchemaNode => {
+    if (compiledParameters === undefined) {
+      compiledParameters = parameterSchemaSpecToJsonSchema(options.parameters)
+    }
+    return compiledParameters
+  }
+  const getOutputSchema = (): JsonSchemaNode => {
+    if (compiledOutputSchema === undefined) {
+      compiledOutputSchema = valueSchemaSpecToJsonSchema(options.output.schema)
+    }
+    return compiledOutputSchema
+  }
+  const validate = (args: unknown): string[] => validateJsonSchemaValue(getParameters(), args, '')
+  const output: ToolDefinition['output'] = {
+    get schema(): JsonSchemaNode {
+      return getOutputSchema()
+    },
+    render(args: unknown, value: JsonValue): ContentBlock[] {
+      return userRender(args as InferArgs<S>, value as InferValue<NoInfer<O>>)
+    },
+    ...userPresentationMeta !== undefined ? {
+      presentationMeta(args: unknown, value: JsonValue): JsonValue {
+        return userPresentationMeta(args as InferArgs<S>, value as InferValue<NoInfer<O>>)
+      },
+    } : {},
+  }
   const tool: ToolDefinition = {
     name: options.name,
     description: options.description,
-    parameters: parameters as unknown as Record<string, unknown>,
-    output: {
-      schema: outputSchema,
-      render(args: unknown, value: JsonValue): ContentBlock[] {
-        return userRender(args as InferArgs<S>, value as InferValue<NoInfer<O>>)
-      },
-      ...userPresentationMeta !== undefined ? {
-        presentationMeta(args: unknown, value: JsonValue): JsonValue {
-          return userPresentationMeta(args as InferArgs<S>, value as InferValue<NoInfer<O>>)
-        },
-      } : {},
+    get parameters(): Record<string, unknown> {
+      return getParameters() as unknown as Record<string, unknown>
     },
+    output,
     ...(options.deferLoading === true ? { deferLoading: options.deferLoading } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.guidance !== undefined ? { guidance: options.guidance } : {}),
