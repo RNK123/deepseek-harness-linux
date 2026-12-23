@@ -1,7 +1,7 @@
 /** Linux window controls in the isolated preload world. */
 import { ipcRenderer } from 'electron'
 import { DESKTOP_IPC } from './ipc.ts'
-import { resolveDesktopLocale } from './locale.ts'
+import { resolveCaptionLabels } from './caption-locale.ts'
 
 /**
  * Mount controls over the welcome background or the shared workspace caption.
@@ -44,7 +44,7 @@ export function installLinuxCaption(welcomeLocale?: string): void {
     const maximize = workspace ? button('□', () => { ipcRenderer.send(DESKTOP_IPC.linuxCaption, 'maximize') }) : undefined
     const close = button('×', () => { ipcRenderer.send(DESKTOP_IPC.linuxCaption, 'dismiss') })
     const label = (): void => {
-      const { messages } = resolveDesktopLocale(welcomeLocale ?? root.lang)
+      const messages = resolveCaptionLabels(welcomeLocale ?? root.lang)
       minimize.title = messages.minimizeWindow
       if (maximize) maximize.title = messages.toggleMaximize
       close.title = messages.closeWindow

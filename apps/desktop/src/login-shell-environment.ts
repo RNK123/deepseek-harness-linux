@@ -1,7 +1,9 @@
 /** Login-shell environment for POSIX Desktop launches that inherit only the session manager's environment. */
 
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
+import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { resolveDurationMs } from './duration-env.ts'
 
@@ -52,6 +54,48 @@ export interface DesktopLoginShellReadOptions {
   readonly shells?: readonly string[]
   /** Aborting kills the running candidate's process group and skips the remaining candidates. */
   readonly signal?: AbortSignal
+  /** Optional JSON cache file keyed by candidate shells and rc-file mtimes/sizes. */
+  readonly cachePath?: string
+}
+
+const RC_FILES = ['.bashrc', '.zshrc', '.profile', '.bash_profile', '.zprofile'] as const
+
+async function loginShellFingerprint(shells: readonly string[], home: string): Promise<string> {
+  const entries = await Promise.all(RC_FILES.map(async (name) => {
+    try {
+      const info = await stat(join(home, name))
+      return `${name}:${String(info.mtimeMs)}:${String(info.size)}`
+    } catch (_error) {
+      return `${name}:missing`
+    }
+  }))
+  return `${shells.join('\0')}\n${entries.join('\n')}`
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.values(value).every(entry => typeof entry === 'string')
+}
+
+async function readShellCache(cachePath: string, fingerprint: string): Promise<Record<string, string> | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(cachePath, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    if (!('fingerprint' in parsed) || parsed.fingerprint !== fingerprint) return undefined
+    if (!('environment' in parsed) || !isStringRecord(parsed.environment)) return undefined
+    return parsed.environment
+  } catch (_error) {
+    return undefined
+  }
+}
+
+async function writeShellCache(cachePath: string, fingerprint: string, environment: Record<string, string>): Promise<void> {
+  try {
+    await mkdir(dirname(cachePath), { recursive: true, mode: 0o700 })
+    await writeFile(cachePath, JSON.stringify({ fingerprint, environment }), { mode: 0o600 })
+  } catch (error) {
+    console.warn('desktop login shell: environment cache could not be saved', error)
+  }
 }
 
 /**
@@ -183,8 +227,14 @@ function readShell(
 export async function readDesktopLoginShellEnvironment(
   base: NodeJS.ProcessEnv, config: DesktopLoginShellConfig, options: DesktopLoginShellReadOptions = {},
 ): Promise<DesktopLoginShellResult> {
-  const { platform = process.platform, shells = loginShellCandidates(), signal } = options
+  const { platform = process.platform, shells = loginShellCandidates(), signal, cachePath } = options
   if (platform === 'win32') return { environment: base, failures: [] }
+  const home = homedir()
+  const fingerprint = cachePath === undefined ? undefined : await loginShellFingerprint(shells, home)
+  if (cachePath !== undefined && fingerprint !== undefined) {
+    const cached = await readShellCache(cachePath, fingerprint)
+    if (cached !== undefined) return { environment: mergeLoginShellEnvironment(base, cached), failures: [] }
+  }
   const failures: DesktopLoginShellFailure[] = []
   const deadline = Date.now() + config.timeoutMs
   for (const shell of shells) {
@@ -193,8 +243,11 @@ export async function readDesktopLoginShellEnvironment(
       failures.push({ shell, reason: 'timeout' })
       break
     }
-    const result = await readShell(shell, base, homedir(), remaining, signal)
-    if (typeof result !== 'string') return { environment: mergeLoginShellEnvironment(base, result), failures }
+    const result = await readShell(shell, base, home, remaining, signal)
+    if (typeof result !== 'string') {
+      if (cachePath !== undefined && fingerprint !== undefined) void writeShellCache(cachePath, fingerprint, result)
+      return { environment: mergeLoginShellEnvironment(base, result), failures }
+    }
     failures.push({ shell, reason: result })
     if (result === 'aborted' || result === 'timeout') break
   }

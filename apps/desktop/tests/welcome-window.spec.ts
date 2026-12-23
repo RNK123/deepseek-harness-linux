@@ -7,6 +7,7 @@ const electron = vi.hoisted(() => ({
   create: vi.fn<(options: unknown) => ReturnType<typeof createWindow>>(),
   root: '/desktop-app',
   handlers: new Map<string, (event: unknown, value?: unknown, attributes?: unknown) => Promise<unknown>>(),
+  listeners: new Map<string, (event: unknown) => void>(),
 }))
 vi.mock('electron', () => ({
   app: { getAppPath: () => electron.root },
@@ -17,6 +18,10 @@ vi.mock('electron', () => ({
       electron.handlers.set(name, handler)
     },
     removeHandler: (name: string) => electron.handlers.delete(name),
+    on: (name: string, listener: (event: unknown) => void) => {
+      electron.listeners.set(name, listener)
+    },
+    removeAllListeners: (name: string) => { electron.listeners.delete(name) },
   },
 }))
 

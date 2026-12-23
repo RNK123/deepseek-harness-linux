@@ -15,6 +15,7 @@ export const WELCOME_IPC = {
   copyLink: 'dsh-welcome:copy-link',
   state: 'dsh-welcome:state',
   takeNotice: 'dsh-welcome:take-notice',
+  locale: 'dsh-welcome:locale',
 } as const
 
 /** Credential writes return a safe outcome without exposing Host diagnostics. */

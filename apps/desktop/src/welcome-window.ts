@@ -3,7 +3,7 @@ import type { SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
 
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, ipcMain, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, ipcMain, type BrowserWindowConstructorOptions, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import type { DesktopLocale } from './locale.ts'
 import { WELCOME_IPC, type WelcomeOperations } from './welcome-api.ts'
 
@@ -71,14 +71,19 @@ export async function openWelcomeWindow(locale: DesktopLocale, operations: Welco
     ]) {
       ipcMain.removeHandler(channel)
     }
+    ipcMain.removeAllListeners(WELCOME_IPC.locale)
     disposeActiveHandlers = undefined
   }
   disposeActiveHandlers = disposeHandlers
-  const assertSender = (event: IpcMainInvokeEvent): void => {
+  const assertSender = (event: IpcMainEvent | IpcMainInvokeEvent): void => {
     if (!active || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
       throw new Error('desktop welcome: rejected action from an unowned frame')
     }
   }
+  ipcMain.on(WELCOME_IPC.locale, (event) => {
+    assertSender(event)
+    event.returnValue = locale
+  })
   ipcMain.handle(WELCOME_IPC.analyticsEnabled, (event) => {
     assertSender(event)
     return operations.analyticsEnabled()

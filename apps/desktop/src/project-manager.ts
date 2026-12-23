@@ -13,6 +13,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs'
+import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DESKTOP_HOST_PACKAGE,
@@ -97,7 +98,7 @@ export class DesktopProjectManager {
     this.readRuntime(this.runtime.dsh)
     // The profile lock serializes profile writes between Desktop instances; a launch that finds nothing
     // to write takes no lock, so the Host starts without waiting for another instance's file operations.
-    if (!this.needsProfileWrite()) return
+    if (!(await this.needsProfileWrite())) return
     await this.withLock(() => {
       migrateProfileSettings(this.paths.profile)
       createPluginProfile(this.paths.profile)
@@ -109,14 +110,18 @@ export class DesktopProjectManager {
    * Whether the profile preparation would write, judged from the same conditions its steps test.
    * @returns `true` when a step would rewrite a file, create the profile, or remove link projections.
    */
-  private needsProfileWrite(): boolean {
+  private async needsProfileWrite(): Promise<boolean> {
+    const exists = (target: string): Promise<boolean> => access(target).then(() => true, () => false)
     const profile = this.paths.profile
-    if (!existsSync(join(profile, 'package.json'))) return true
+    if (!(await exists(join(profile, 'package.json')))) return true
     // Recovery removes the patch, so a launch restores the template the Host expects.
-    if (!existsSync(join(profile, PROFILE_PATCH_FILENAME))) return true
-    if (existsSync(join(profile, LINK_PROJECTION_DIR))) return true
+    if (!(await exists(join(profile, PROFILE_PATCH_FILENAME)))) return true
+    if (await exists(join(profile, LINK_PROJECTION_DIR))) return true
     const workspace = join(profile, 'pnpm-workspace.yaml')
-    if (existsSync(workspace) && readFileSync(workspace, 'utf8').replaceAll('\r\n', '\n') === LEGACY_WORKSPACE_FILE) return true
+    if (await exists(workspace)) {
+      const content = await readFile(workspace, 'utf8')
+      if (content.replaceAll('\r\n', '\n') === LEGACY_WORKSPACE_FILE) return true
+    }
     const bundles = readProfileManifest('dsh', profile).dsh?.profile?.bundles ?? []
     return !bundles.includes(DESKTOP_HOST_PACKAGE)
   }

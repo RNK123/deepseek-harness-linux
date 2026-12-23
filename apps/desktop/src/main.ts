@@ -8,6 +8,7 @@ import { isDesktopUpdateChannel } from './settings-file.ts'
 import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
 import { access, readFile, writeFile } from 'node:fs/promises'
+import { enableCompileCache } from 'node:module'
 import { isAbsolute, join } from 'node:path'
 import { adoptMovedAppImage, installLinuxAppImageEntry } from './linux-appimage-entry.ts'
 import { fileURLToPath } from 'node:url'
@@ -47,9 +48,9 @@ import { prepareDesktopUpdateWindow } from './update-window.ts'
 import { DesktopCommandManager } from './command-management.ts'
 import { serveWebDocument, forwardWebRequest, removeLegacyHostCookies } from './web-document.ts'
 import { CREDENTIALS_RESET_ARGUMENT, DesktopFatalRecovery, relaunchArguments } from './fatal-recovery.ts'
-import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashReportSource } from './crash-report.ts'
+import { RendererConsoleTail, type CrashReportSource } from './crash-report.ts'
 import { OperationJournal } from './operation-journal.ts'
-import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
+import type { OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow } from './welcome-window.ts'
 import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from './welcome-backend.ts'
@@ -105,6 +106,11 @@ const rendererConsole = new RendererConsoleTail()
 // Platform-conventional logs directory (macOS ~/Library/Logs/<name>, otherwise under userData);
 // set before ready so the first fatal report already resolves under it.
 app.setAppLogsPath()
+
+if (process.env.NODE_DISABLE_COMPILE_CACHE !== '1' && typeof enableCompileCache === 'function') {
+  try { enableCompileCache(join(app.getPath('userData'), 'electron-compile-cache')) }
+  catch (_error) { /* Compile cache is an optional startup optimization. */ }
+}
 
 if (process.platform === 'linux' && app.isPackaged) {
   app.on('browser-window-created', (_event, window) => {
@@ -172,7 +178,7 @@ async function waitForOperationReports(): Promise<void> {
 
 function persistCrashReport(error: unknown, source: CrashReportSource): Promise<string | undefined> {
   const directory = app.getPath('logs')
-  const report = writeCrashReport(directory, {
+  const report = import('./crash-report.ts').then(({ writeCrashReport }) => writeCrashReport(directory, {
     operationHistoryPlanned: !shuttingDown && !operationReportsStopping,
     source,
     phase: backendReady ? 'running' : 'startup',
@@ -184,9 +190,10 @@ function persistCrashReport(error: unknown, source: CrashReportSource): Promise<
       electron: process.versions.electron, node: process.versions.node, locale: currentDesktopLocale().id,
     },
     time: new Date(),
-  })
-  void report.then((path) => {
+  }))
+  void report.then(async (path) => {
     if (path !== undefined && operationReportJob === undefined && !shuttingDown && !operationReportsStopping) {
+      const { runOperationReportJob } = await import('./operation-report-job.ts')
       operationReportAbort = new AbortController()
       operationReportJob = runOperationReportJob({ reportPath: path, directory: join(app.getPath('userData'), 'plugin-operations'),
         limits: { bytes: 64 * 1024, recordBytes: 4096, records: 100, outputBytes: 64 * 1024 },
@@ -424,8 +431,12 @@ async function main(): Promise<void> {
   const manifest: unknown = JSON.parse(await readFile(join(app.getAppPath(), 'package.json'), 'utf8'))
   const defaultChannel = typeof manifest === 'object' && manifest !== null
     && 'dshDesktopUpdateChannel' in manifest && manifest.dshDesktopUpdateChannel === 'develop' ? 'develop' : 'stable'
-  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
-  void pruneCrashReports(app.getPath('logs'))
+  const channelSettings = new DesktopUpdateSettings(app.getPath('userData'), defaultChannel)
+  const [desktopSettings, initialChannel] = await Promise.all([
+    readDesktopSettings(app.getPath('userData'), defaultChannel),
+    channelSettings.load(),
+  ])
+  void import('./crash-report.ts').then(({ pruneCrashReports }) => pruneCrashReports(app.getPath('logs')))
   const journalDirectory = process.env.DSH_DESKTOP_UPDATE_JOURNAL_DIR
   const updateJournal = journalDirectory === undefined ? undefined : new DesktopUpdateJournal(journalDirectory, app.getVersion())
   const resources = runtimeResources()
@@ -446,6 +457,7 @@ async function main(): Promise<void> {
   const loginShellConfig = resolveDesktopLoginShellConfig(process.env)
   const loginShell = readDesktopLoginShellEnvironment(process.env, loginShellConfig, {
     signal: loginShellRead.signal,
+    cachePath: join(app.getPath('userData'), 'desktop', 'login-shell-env.json'),
   }).then((result) => {
     for (const failure of result.failures) console.warn(`desktop login shell: ${failure.shell} failed (${failure.reason})`)
     return result.environment
@@ -777,10 +789,12 @@ async function main(): Promise<void> {
 
   const reconcileBackend = (): Promise<void> => {
     startup ??= (async () => {
-      await navigateMain(applicationUrl)
-      await backend.start(async () => {
-        await Promise.all([manager.applyRelease(), prepareHostEnvironment()])
-      })
+      await Promise.all([
+        navigateMain(applicationUrl),
+        backend.start(async () => {
+          await Promise.all([manager.applyRelease(), prepareHostEnvironment()])
+        }),
+      ])
       if (backend.host !== undefined) await openInitialWindow()
       if (backend.host !== undefined) updateJournal?.action('workspace-ready')
       // The existing Web document resumes through the boot IPC response.
@@ -792,8 +806,6 @@ async function main(): Promise<void> {
     return startup
   }
 
-  const channelSettings = new DesktopUpdateSettings(app.getPath('userData'), defaultChannel)
-  const initialChannel = await channelSettings.load()
   let configVersion: DesktopUpdateConfigVersion = initialChannel.kind === 'ready' ? initialChannel.configVersion : '0'
   channelState = {
     channel: initialChannel.kind === 'ready' ? initialChannel.channel : null,
@@ -1724,7 +1736,6 @@ async function main(): Promise<void> {
     }).catch((error: unknown) => {
       console.warn('Could not register the Linux AppImage desktop entry. Check desktop-file-utils (update-desktop-database) and XDG data directory permissions.', error)
     })
-    await appImageWork
   } else if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient('dsh')
 
   focusPrimaryWindow = (secondLaunch = false) => {
