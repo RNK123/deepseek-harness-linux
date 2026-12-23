@@ -13,8 +13,9 @@ import { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { DomainError } from './error.ts'
 import { descriptorOf } from './spec.ts'
 import type { DomainSpec } from './spec.ts'
-import { DomainImpl } from './domain.ts'
-import type { Domain } from './domain.ts'
+import { DomainImpl, LazyRecordMap } from './domain.ts'
+import type { Domain, RecordMap } from './domain.ts'
+import type { KvUnit } from '@deepseek-ai/dsh-storage'
 
 export { DomainError } from './error.ts'
 export type { DomainErrorCode, DomainErrorOptions, InvalidRecordDetail } from './error.ts'
@@ -116,39 +117,43 @@ export class DomainFacility {
       }
       const unit = await backend.kv.open(descriptorOf(spec))
       try {
-        const snapshot = await unit.loadAll()
-        const tables = new Map<string, Map<string, unknown>>()
-        for (const [table, tableSpec] of Object.entries(spec.tables)) {
-          const records = new Map<string, unknown>()
-          for (const [key, raw] of Object.entries(snapshot.tables[table] ?? {})) {
-            let parsed: unknown
+        if (isLazyPerRecordUnit(unit)) {
+          const lazy = await unit.loadLazy(async (table, key, raw) => {
+            const tableSpec = spec.tables[table]
             try {
-              parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+              tableSpec.valueSchema.parse(raw)
+              return true
             } catch (error) {
-              // Backup-and-skip policy (disposable derived data): move the record's
-              // document aside, log the concrete failure, and open without the
-              // record. Backends that cannot move a document keep the loud path.
-              if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) throw error
+              if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) {
+                throw error
+              }
               const moved = await unit.backupRecord(table, key)
-              // parseRecord always wraps the zod failure as the cause.
               this.ctx.logger.error(
                 `domain '${spec.name}': stored record '${key}' in table '${table}' failed schema validation; `
                 + `moved to '${moved}' and treated as absent. Cause: ${String((error as DomainError).cause)}`,
               )
-              continue
+              return false
             }
-            records.set(key, parsed)
+          })
+          const tables = new Map<string, Map<string, unknown>>()
+          for (const [table, tableSpec] of Object.entries(spec.tables)) {
+            const recordKeys = lazy.tables[table] ?? new Set<string>()
+            const records = new Map<string, unknown>()
+            for (const key of recordKeys) {
+              const raw = unit.readRecordSync(table, key)
+              if (raw === undefined) continue
+              const parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+              records.set(key, parsed)
+            }
+            tables.set(table, records)
           }
-          tables.set(table, records)
-        }
-        // A null stored global means "never written": serve `initial` without
-        // materializing it — the first `set` writes.
-        const globalSpec = spec.global
-        const globalValue = globalSpec === undefined
-          ? undefined
-          : snapshot.global === null
-            ? globalSpec.initial
-            : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(snapshot.global))
+          const storedGlobal = lazy.global
+          const globalSpec = spec.global
+          const globalValue = globalSpec === undefined
+            ? undefined
+            : storedGlobal === null
+              ? globalSpec.initial
+              : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(storedGlobal))
         // The onClosed hook runs strictly after teardown completes: writes
         // landing during the drain still emit domain/changed, and the name
         // frees up for reopening only once the domain is fully closed.
@@ -192,6 +197,18 @@ export class DomainFacility {
   async closeAll(): Promise<void> {
     await Promise.all([...this.domains.values()].map(domain => domain.close()))
   }
+}
+
+interface LazyPerRecordUnit extends KvUnit {
+  loadLazy(
+    visit: (table: string, key: string, value: unknown) => Promise<boolean>,
+  ): Promise<{ tables: Record<string, Set<string>>; global: unknown }>
+  readRecordSync(table: string, key: string): unknown
+}
+
+function isLazyPerRecordUnit(unit: KvUnit): unit is LazyPerRecordUnit {
+  return typeof (unit as Partial<LazyPerRecordUnit>).loadLazy === 'function'
+    && typeof (unit as Partial<LazyPerRecordUnit>).readRecordSync === 'function'
 }
 
 /** Run one zod parse, translating failure to `invalid-record` with its location. */

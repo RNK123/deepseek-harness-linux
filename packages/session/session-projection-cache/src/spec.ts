@@ -38,8 +38,12 @@ function isCheckpointRow(value: unknown): value is CheckpointRow {
  * state that is not lossless JSON.
  */
 function isCheckpointRows(value: unknown): value is Record<string, CheckpointRow> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    && Object.values(value).every(isCheckpointRow)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  for (const key in record) {
+    if (Object.hasOwn(record, key) && !isCheckpointRow(record[key])) return false
+  }
+  return true
 }
 
 /**
