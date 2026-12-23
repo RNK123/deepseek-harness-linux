@@ -916,6 +916,28 @@ export class ClientModuleRegistry extends Service {
     return () => { this.graphListeners.delete(listener) }
   }
 
+  private singleCombosBuilt = false
+
+  private ensureSingleCombos(): void {
+    if (this.singleCombosBuilt) return
+    this.singleCombosBuilt = true
+    for (const record of this.table.values()) {
+      const artifact = buildCombo([record], this.readSourceMap, record.entry.rev)
+      if (!this.responses.has(artifact.url)) {
+        this.responses.set(artifact.url, {
+          body: artifact.scriptBody,
+          contentType: 'text/javascript; charset=utf-8',
+        })
+      }
+      if (!this.responses.has(artifact.sourceMapUrl)) {
+        this.responses.set(artifact.sourceMapUrl, {
+          body: artifact.sourceMapBody,
+          contentType: 'application/json; charset=utf-8',
+        })
+      }
+    }
+  }
+
   private compose(): WebBootGraph {
     this.chunkExistsCache.clear()
     this.assetPathCache.clear()
@@ -950,20 +972,10 @@ export class ClientModuleRegistry extends Service {
       })
     }
     const responses = new Map(batchResponses)
-    for (const record of this.table.values()) {
-      const artifact = buildCombo([record], this.readSourceMap, record.entry.rev)
-      responses.set(artifact.url, responses.get(artifact.url) ?? this.responses.get(artifact.url) ?? {
-        body: artifact.scriptBody,
-        contentType: 'text/javascript; charset=utf-8',
-      })
-      responses.set(artifact.sourceMapUrl, responses.get(artifact.sourceMapUrl) ?? this.responses.get(artifact.sourceMapUrl) ?? {
-        body: artifact.sourceMapBody,
-        contentType: 'application/json; charset=utf-8',
-      })
-    }
     for (const [resourceUrl, response] of this.responses) {
       if (this.chunkRequest(new URL(resourceUrl, 'http://x')) !== undefined) responses.set(resourceUrl, response)
     }
+    this.singleCombosBuilt = false
     this.previousBatchResponses = this.batchResponses
     this.batchResponses = batchResponses
     this.responses = responses
@@ -1405,9 +1417,13 @@ export class ClientModuleRegistry extends Service {
       return this.assetResponse(method, this.table.get(packageName), assetPath, ifNoneMatch)
     }
     const resourceUrl = `${requestUrl.pathname}${requestUrl.search}`
-    const response = this.responses.get(resourceUrl)
+    let response = this.responses.get(resourceUrl)
       ?? this.previousBatchResponses.get(resourceUrl)
-      ?? this.chunkResponse(requestUrl)
+    if (response === undefined && !this.singleCombosBuilt) {
+      this.ensureSingleCombos()
+      response = this.responses.get(resourceUrl)
+    }
+    response ??= this.chunkResponse(requestUrl)
     if (response !== undefined) {
       const isSourceMap = response.contentType.startsWith('application/json')
       const encoding = isSourceMap ? undefined : negotiateComboEncoding(acceptEncoding)
