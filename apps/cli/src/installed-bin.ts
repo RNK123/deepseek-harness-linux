@@ -16,7 +16,7 @@ import type { RunCliOptions } from './bin.ts'
 export async function runCli(options?: RunCliOptions): Promise<void> {
   // Enable Node's built-in compile cache before loading the CLI runtime graph;
   // respects NODE_COMPILE_CACHE / NODE_DISABLE_COMPILE_CACHE and never throws on read-only homes.
-  module.enableCompileCache?.()
+  module.enableCompileCache()
   const cli = await import('./bin.ts')
   await cli.runCli(options)
 }

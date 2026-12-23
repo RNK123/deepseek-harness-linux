@@ -48,9 +48,9 @@ import { prepareDesktopUpdateWindow } from './update-window.ts'
 import { DesktopCommandManager } from './command-management.ts'
 import { serveWebDocument, forwardWebRequest, removeLegacyHostCookies } from './web-document.ts'
 import { CREDENTIALS_RESET_ARGUMENT, DesktopFatalRecovery, relaunchArguments } from './fatal-recovery.ts'
-import { RendererConsoleTail, type CrashReportSource } from './crash-report.ts'
+import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashReportSource } from './crash-report.ts'
 import { OperationJournal } from './operation-journal.ts'
-import type { OperationReportJobResult } from './operation-report-job.ts'
+import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow } from './welcome-window.ts'
 import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from './welcome-backend.ts'
@@ -178,7 +178,7 @@ async function waitForOperationReports(): Promise<void> {
 
 function persistCrashReport(error: unknown, source: CrashReportSource): Promise<string | undefined> {
   const directory = app.getPath('logs')
-  const report = import('./crash-report.ts').then(({ writeCrashReport }) => writeCrashReport(directory, {
+  const report = writeCrashReport(directory, {
     operationHistoryPlanned: !shuttingDown && !operationReportsStopping,
     source,
     phase: backendReady ? 'running' : 'startup',
@@ -190,10 +190,9 @@ function persistCrashReport(error: unknown, source: CrashReportSource): Promise<
       electron: process.versions.electron, node: process.versions.node, locale: currentDesktopLocale().id,
     },
     time: new Date(),
-  }))
-  void report.then(async (path) => {
+  })
+  void report.then((path) => {
     if (path !== undefined && operationReportJob === undefined && !shuttingDown && !operationReportsStopping) {
-      const { runOperationReportJob } = await import('./operation-report-job.ts')
       operationReportAbort = new AbortController()
       operationReportJob = runOperationReportJob({ reportPath: path, directory: join(app.getPath('userData'), 'plugin-operations'),
         limits: { bytes: 64 * 1024, recordBytes: 4096, records: 100, outputBytes: 64 * 1024 },
@@ -436,7 +435,7 @@ async function main(): Promise<void> {
     readDesktopSettings(app.getPath('userData'), defaultChannel),
     channelSettings.load(),
   ])
-  void import('./crash-report.ts').then(({ pruneCrashReports }) => pruneCrashReports(app.getPath('logs')))
+  void pruneCrashReports(app.getPath('logs'))
   const journalDirectory = process.env.DSH_DESKTOP_UPDATE_JOURNAL_DIR
   const updateJournal = journalDirectory === undefined ? undefined : new DesktopUpdateJournal(journalDirectory, app.getVersion())
   const resources = runtimeResources()

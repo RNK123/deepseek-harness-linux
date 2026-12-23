@@ -217,7 +217,11 @@ interface LazyResponse {
 }
 
 function compressedBody(response: LazyResponse, encoding: ComboEncoding): Promise<{ encoded: boolean; body: Buffer }> {
-  const cache = response.compressed ?? (response.compressed = new Map())
+  let cache = response.compressed
+  if (cache === undefined) {
+    cache = new Map<ComboEncoding, Promise<{ encoded: boolean; body: Buffer }>>()
+    response.compressed = cache
+  }
   const existing = cache.get(encoding)
   if (existing !== undefined) return existing
   const pending = response.body().then(async (raw) => {

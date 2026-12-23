@@ -633,6 +633,15 @@ function loadCachedPatches(
   return structuredClone(patches)
 }
 
+/**
+ * Load an optional overlay patch list: a bundle's `cordis.patch.yml` or a
+ * `--patch <path>` overlay. Same file format as {@link loadOptionalPatches},
+ * but a missing file throws, because the caller named this file — its absence
+ * is a misconfiguration, not "no overlay".
+ * @param binName - the diagnostic prefix on the thrown error.
+ * @param file - absolute path of the overlay file.
+ * @returns the parsed patch list.
+ */
 export function loadOptionalPatches(binName: string, file: string): PatchOptions[] | undefined {
   return loadCachedPatches(binName, file, 'patches', true)
 }
@@ -647,7 +656,9 @@ export function loadOptionalPatches(binName: string, file: string): PatchOptions
  * @returns the parsed patch list.
  */
 export function loadOverlayPatches(binName: string, file: string): PatchOptions[] {
-  return loadCachedPatches(binName, file, 'overlay', false)!
+  const patches = loadCachedPatches(binName, file, 'overlay', false)
+  if (patches === undefined) throw new Error(`${binName}: missing overlay patch file ${file}`)
+  return patches
 }
 
 /** Convert inserted filesystem paths to file URLs, anchoring relative paths beside the patch; keep assertion names literal. */

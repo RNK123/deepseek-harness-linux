@@ -134,7 +134,7 @@ function cachedExists(path: string, cache?: ResolverCache): boolean {
 
 function cachedManifest(manifestPath: string, cache?: ResolverCache): Record<string, unknown> | null {
   if (cache !== undefined && cache.manifests.has(manifestPath)) {
-    return cache.manifests.get(manifestPath)!
+    return cache.manifests.get(manifestPath) ?? null
   }
   try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
@@ -307,16 +307,11 @@ function findInterceptionLayer(path: string, resolution: CompiledResolution): In
 }
 
 /** Package names a directory's current manifest lists as peers; an unreadable manifest lists none. */
-function readPeerNames(directory: string, cache?: ResolverCache): ReadonlySet<string> {
-  if (cache !== undefined) {
-    const cached = cache.peerNames.get(directory)
-    if (cached !== undefined) return cached
-  }
-  const manifest = cachedManifest(join(directory, 'package.json'), cache)
+function readPeerNames(directory: string): ReadonlySet<string> {
+  // Linked plugin and ancestor manifests must be read fresh on each resolution so in-place edits take effect.
+  const manifest = cachedManifest(join(directory, 'package.json'))
   const peers = manifest?.peerDependencies
-  const names = new Set(peers !== null && typeof peers === 'object' ? Object.keys(peers) : [])
-  cache?.peerNames.set(directory, names)
-  return names
+  return new Set(peers !== null && typeof peers === 'object' ? Object.keys(peers) : [])
 }
 
 function startsWithin(path: string, roots: readonly string[]): boolean {
@@ -708,7 +703,7 @@ class ResolutionRouter {
     const searchPaths = flavor === 'esm' ? ancestors : createRequire(parent).resolve.paths(name) as string[]
     for (const searchPath of searchPaths) {
       const directory = dirname(searchPath)
-      if (ancestorSet.has(searchPath) && readPeerNames(directory, resolution.cache).has(name)) {
+      if (ancestorSet.has(searchPath) && readPeerNames(directory).has(name)) {
         const route: ResolutionRoute = { kind: 'interception', entry: target, after: join(dirname(directory), 'package.json') }
         if (cjs === undefined) return { route }
         try {

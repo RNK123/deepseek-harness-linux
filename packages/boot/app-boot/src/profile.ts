@@ -389,7 +389,8 @@ function collectInstallationScopePackages(
   // map itself (first resolution wins, matching Node's own nearest-wins).
   const queue: { anchor: string; manifest: ProfileManifest }[] = [{ anchor: canonicalAnchor, manifest: appManifest }]
   for (let i = 0; i < queue.length; i++) {
-    const next = queue[i]!
+    const next = queue[i]
+    if (next === undefined) continue
     // Peer dependencies participate: Service Definition packages (dsh-subprocess,
     // dsh-compaction, ...) are peers of their implementations, never plain
     // dependencies, yet out-of-tree plugins import them directly.
@@ -628,7 +629,8 @@ function dependencyClosure(
     }
     const queue: { anchor: string; manifest: ProfileManifest }[] = [{ anchor: canonicalAnchor, manifest }]
     for (let i = 0; i < queue.length; i++) {
-      const next = queue[i]!
+      const next = queue[i]
+      if (next === undefined) continue
       // Service Provider packages commonly expose Service Definitions as peers.
       /* v8 ignore next -- an installable package manifest always declares dependencies or peers */
       for (const dep of profileDependencyNames(next.manifest)) {
@@ -801,6 +803,14 @@ function resolveBundleDirWithCache(
   )
 }
 
+/**
+ * Resolve a bundle package directory from the dsh installation or profile directory.
+ * @param binName - the diagnostic prefix on thrown errors.
+ * @param packageName - the bundle package name to resolve.
+ * @param installAnchor - absolute path of the owning dsh app's `package.json`.
+ * @param profileDir - absolute profile package directory.
+ * @returns the resolved bundle package directory.
+ */
 export function resolveBundleDir(
   binName: string, packageName: string, installAnchor: string, profileDir: string,
 ): string {

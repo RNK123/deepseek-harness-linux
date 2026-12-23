@@ -313,7 +313,8 @@ function isCompressible(request: IncomingMessage, response: ServerResponse): boo
   const contentType = response.getHeader('content-type')
   if (typeof contentType === 'string' && contentType.toLowerCase().startsWith('text/event-stream')) return false
   if (typeof contentType === 'string' && /^multipart\/form-data(?:;|$)/i.test(contentType)) return true
-  return compressionMiddleware.filter(request, response)
+  const defaultFilter = compressionMiddleware.filter as (req: IncomingMessage, res: ServerResponse) => boolean
+  return defaultFilter(request, response)
 }
 
 function appendVaryAcceptEncoding(res: ServerResponse): void {
@@ -401,7 +402,11 @@ function createBrotliMiddleware(config: ResolvedConfig, gzipMiddleware: NodeMidd
       return origOff(event, listener)
     }) as ServerResponse['off']
 
-    res.writeHead = ((statusCode: number, statusMessageOrHeaders?: string | OutgoingHttpHeaders | readonly string[], headers?: OutgoingHttpHeaders | readonly string[]) => {
+    res.writeHead = ((
+      statusCode: number,
+      statusMessageOrHeaders?: string | OutgoingHttpHeaders | readonly string[] | null,
+      headers?: OutgoingHttpHeaders | readonly string[] | null,
+    ) => {
       res.statusCode = statusCode
       const headerBag = typeof statusMessageOrHeaders === 'object' && statusMessageOrHeaders !== null && !Array.isArray(statusMessageOrHeaders)
         ? statusMessageOrHeaders
@@ -419,12 +424,16 @@ function createBrotliMiddleware(config: ResolvedConfig, gzipMiddleware: NodeMidd
         : origWriteHead(statusCode)
     }) as ServerResponse['writeHead']
 
-    res.write = ((chunk: unknown, encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void), cb?: (error: Error | null | undefined) => void) => {
+    res.write = ((
+      chunk: unknown,
+      encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
+      cb?: (error: Error | null | undefined) => void,
+    ) => {
       decide()
       if (brotli === undefined) {
-        return origWrite(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+        return origWrite(chunk, encodingOrCb as BufferEncoding, cb)
       }
-      return brotli.write(chunk as string | Uint8Array, encodingOrCb as BufferEncoding, cb)
+      return brotli.write(chunk, encodingOrCb as BufferEncoding, cb)
     }) as ServerResponse['write']
 
     res.end = ((chunk?: unknown, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void) => {

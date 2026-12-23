@@ -16,9 +16,7 @@ import { apply, inject, refreshIfLoaded } from '@deepseek-ai/dsh-client-ui-setti
 import {
   WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_SETTINGS_NAMESPACE, WELCOME_NOTICE_VERSION,
 } from '../src/onboarding-copy.ts'
-import { ModelsSection } from '../src/client/ModelsSection.tsx'
 import { zh } from '../src/client/locales.ts'
-import { DeepSeekOnboardingDialog } from '../src/client/DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from '../src/client/WelcomeNotice.tsx'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -145,7 +143,9 @@ describe('ui-settings-models apply', () => {
     declare(before.slots)
     await before.ctx.plugin({ inject: [...inject], apply }, syncedConfig({})).await()
     const entry = before.slots.entries('settings.section')[0]!
-    expect(entry.component).toBe(ModelsSection)
+    // The plugin registers a lazy Suspense wrapper named ModelsSection.
+    expect(entry.component).toBeTypeOf('function')
+    expect((entry.component as { name?: string }).name).toBe('ModelsSection')
     expect(entry.options).toMatchObject({ id: 'models', order: 10 })
     // The section claims its two extension seats in the same registration.
     expect(before.slots.spec('settings.models.provider-card')).toMatchObject({ kind: 'keyed', scope: 'root' })
@@ -165,7 +165,9 @@ describe('ui-settings-models apply', () => {
       options: { id: 'welcome-notice', order: -100 },
     })
     const deepSeek = onboarding.find(entry => entry.options.id === 'deepseek-official')!
-    expect(deepSeek.component).toBe(DeepSeekOnboardingDialog)
+    // The plugin registers a lazy Suspense wrapper named DeepSeekOnboardingDialog.
+    expect(deepSeek.component).toBeTypeOf('function')
+    expect((deepSeek.component as { name?: string }).name).toBe('DeepSeekOnboardingDialog')
     const analytics = (deepSeek.inject!() as object) as import('../src/client/DeepSeekOnboardingDialog.tsx').DeepSeekOnboardingInjected
     analytics.track?.('api_key_save_click', {})
     const track = vi.fn()
@@ -185,7 +187,8 @@ describe('ui-settings-models apply', () => {
     expect(after.slots.entries('settings.onboarding')).toHaveLength(0)
     declare(after.slots)
     await Promise.resolve()
-    expect(after.slots.entries('settings.section')[0]!.component).toBe(ModelsSection)
+    // The plugin registers a lazy Suspense wrapper named ModelsSection.
+    expect((after.slots.entries('settings.section')[0]!.component as { name?: string }).name).toBe('ModelsSection')
     expect(after.slots.entries('settings.onboarding')).toHaveLength(2)
     // The self-inflicted ledger notifications hit the duplicate guard.
     expect(after.slots.entries('settings.section')).toHaveLength(1)
@@ -224,7 +227,8 @@ describe('ui-settings-models apply', () => {
     expect(b.slots.entries('settings.onboarding')).toHaveLength(0)
     declare(b.slots)
     await Promise.resolve()
-    expect(b.slots.entries('settings.section')[0]!.component).toBe(ModelsSection)
+    // The plugin registers a lazy Suspense wrapper named ModelsSection.
+    expect((b.slots.entries('settings.section')[0]!.component as { name?: string }).name).toBe('ModelsSection')
     expect(b.slots.entries('settings.onboarding')).toHaveLength(2)
     // The locale path also recovers through the same ledger re-check.
     b.locale.setLocale('en')

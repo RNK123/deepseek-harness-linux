@@ -141,7 +141,7 @@ async function mapBounded<T, U>(items: readonly T[], worker: (item: T, index: nu
     while (true) {
       const i = next++
       if (i >= items.length) return
-      result[i] = await worker(items[i]!, i)
+      result[i] = await worker(items[i] as T, i)
     }
   })
   await Promise.all(workers)
