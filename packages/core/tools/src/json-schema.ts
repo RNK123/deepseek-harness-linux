@@ -81,6 +81,9 @@ const ANNOTATION_KEYWORDS = new Set(['description', 'title', 'default', 'example
 const SCHEMA_TYPES: readonly JsonSchemaType[] = ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']
 
 /* jscpd:ignore-start -- this realm boundary mirrors the session-owned lossless-JSON intrinsic test */
+const OBJECT_PROTOTYPE = Object.prototype
+const ARRAY_PROTOTYPE = Array.prototype
+
 /** Whether a realm-owned intrinsic prototype is backed by its native constructor. */
 function hasIntrinsicConstructor(prototype: object, name: 'Array' | 'Object'): boolean {
   const descriptor = Object.getOwnPropertyDescriptor(prototype, 'constructor')
@@ -110,8 +113,8 @@ export function isPlainJsonRecord(value: unknown): value is Record<string, unkno
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   try {
     const prototype: unknown = Object.getPrototypeOf(value)
-    return prototype === null
-      || typeof prototype === 'object' && isIntrinsicObjectPrototype(prototype)
+    if (prototype === OBJECT_PROTOTYPE || prototype === null) return true
+    return typeof prototype === 'object' && isIntrinsicObjectPrototype(prototype)
   } catch {
     return false
   }
@@ -120,6 +123,7 @@ export function isPlainJsonRecord(value: unknown): value is Record<string, unkno
 /** Whether an array uses one realm's intrinsic `Array.prototype`. */
 function hasPlainArrayPrototype(value: unknown[]): boolean {
   const prototype: unknown = Object.getPrototypeOf(value)
+  if (prototype === ARRAY_PROTOTYPE) return true
   if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, 'Array')) return false
   const objectPrototype: unknown = Object.getPrototypeOf(prototype)
   return typeof objectPrototype === 'object'
