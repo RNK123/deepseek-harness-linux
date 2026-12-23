@@ -611,7 +611,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
     name: options.name,
     description: options.description,
     get parameters(): Record<string, unknown> {
-      return getParameters() as unknown as Record<string, unknown>
+      return Object.assign({}, getParameters()) as Record<string, unknown>
     },
     output,
     ...(options.deferLoading === true ? { deferLoading: options.deferLoading } : {}),

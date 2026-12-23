@@ -351,6 +351,7 @@ vi.mock('electron', () => ({
       harness.handlers.set(channel, handler)
     },
     removeHandler: (channel: string) => { harness.handlers.delete(channel) },
+    removeAllListeners: vi.fn(),
   },
   Menu: { setApplicationMenu: harness.menu.setApplicationMenu, buildFromTemplate: harness.menu },
   session: { defaultSession: {

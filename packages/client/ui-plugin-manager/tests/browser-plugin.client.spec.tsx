@@ -13,7 +13,6 @@ import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { allowAllAccess, StaticRemoteAccess, TestRemote, usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import * as settings from '@deepseek-ai/dsh-client-ui-settings/client'
 import { apply, inject, NS, PANEL_ID } from '../src/client/index.ts'
-import { PluginManagerPage } from '../src/client/PluginManagerPage.tsx'
 import { PluginRefreshToast, type PluginRefreshToastFace } from '../src/client/PluginRefreshToast.tsx'
 import { PluginsPanelIcon } from '../src/client/PluginsPanelIcon.tsx'
 import type { PluginManagerFace } from '../src/client/manager-store.ts'
@@ -374,7 +373,9 @@ describe('ui-plugin-manager browser plugin', () => {
       detailScrollTop: 0,
       sidebarWidth: null,
     })
-    expect(entry.component).toBe(PluginManagerPage)
+    // The plugin registers a lazy Suspense wrapper named PluginManagerPage.
+    expect(entry.component).toBeTypeOf('function')
+    expect((entry.component as { name?: string }).name).toBe('PluginManagerPage')
     expect(entry.options).toMatchObject({ key: PANEL_ID })
     expect(entry.locale).toBe(NS)
     // The sidebar entry addresses the page by the same id and speaks the dictionary.

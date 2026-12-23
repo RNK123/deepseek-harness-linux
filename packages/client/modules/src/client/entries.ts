@@ -143,7 +143,7 @@ export class ClientEntries {
         for (const row of manifest.plugins) {
           if (!providerIds.has(row.id) && !isolatedIds.has(row.id)) {
             void this.modules.prefetch(row.id).catch((error: unknown) => {
-              loader.ctx.logger.debug?.('client-modules: prefetch deferred for %s: %s', row.id, failureText(error))
+              loader.ctx.logger.debug('client-modules: prefetch deferred for %s: %s', row.id, failureText(error))
             })
           }
         }
