@@ -1,0 +1,32 @@
+name: Packaging bug
+description: Report a problem with the CachyOS PKGBUILD, AppImage, auto-update, or CI build.
+labels: ['bug']
+body:
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      placeholder: e.g. CachyOS (x86_64)
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Install method
+      options:
+        - CachyOS PKGBUILD
+        - AppImage
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or terminal output
+      render: shell
