@@ -150,8 +150,7 @@ export function createElectronBuilderConfig(
       return true
     },
     files: [
-      'lib/main.js',
-      'lib/operation-report-worker.js',
+      'lib/*.js',
       'lib/welcome/**/*',
       'lib/preload-app.cjs',
       'lib/preload-mandatory.cjs',
