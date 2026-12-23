@@ -36,15 +36,32 @@ import { DesktopChannelSource, type DesktopChannelSnapshot } from './desktop-cha
 import { DesktopChannelRow, DesktopChannelToast } from './DesktopChannelRow.tsx'
 import { DesktopUpdateSource } from './desktop-update-source.ts'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
-import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
-import { SettingsSectionView } from './SettingsSectionView.tsx'
+import { Suspense, createElement, lazy, type ComponentProps } from 'react'
+import type { GeneralSection as GeneralSectionType, GeneralSectionInjected } from './GeneralSection.tsx'
+import type { SettingsSectionView as SettingsSectionViewType } from './SettingsSectionView.tsx'
 import { GeneralGroup, DisplayGroup, InteractionGroup, NotificationsGroup, DataGroup, UpdatesGroup } from './GeneralGroup.tsx'
 import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
 import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
 import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
 import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.tsx'
 import { SettingsDocumentStore } from './settings-document-store.ts'
-import { HostReleasePrompt, type HostReleasePromptInjected } from './HostReleasePrompt.tsx'
+import type { HostReleasePrompt as HostReleasePromptType, HostReleasePromptInjected } from './HostReleasePrompt.tsx'
+
+const LazyGeneralSection = lazy(() => import('./GeneralSection.tsx').then(m => ({ default: m.GeneralSection })))
+const LazySettingsSectionView = lazy(() => import('./SettingsSectionView.tsx').then(m => ({ default: m.SettingsSectionView })))
+const LazyHostReleasePrompt = lazy(() => import('./HostReleasePrompt.tsx').then(m => ({ default: m.HostReleasePrompt })))
+
+function GeneralSection(props: ComponentProps<typeof GeneralSectionType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyGeneralSection, props))
+}
+
+function SettingsSectionView(props: ComponentProps<typeof SettingsSectionViewType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazySettingsSectionView, props))
+}
+
+function HostReleasePrompt(props: ComponentProps<typeof HostReleasePromptType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyHostReleasePrompt, props))
+}
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 
 export type {
