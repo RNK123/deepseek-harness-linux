@@ -99,18 +99,29 @@ export abstract class EntryTree {
 
   /** Iterate entries in this tree and any nested subtrees. */
   * entries(): Generator<Entry, void, void> {
-    for (const entry of Object.values(this.store)) {
+    for (const id in this.store) {
+      const entry = this.store[id]
       yield entry
       if (!entry.subtree) continue
       yield* entry.subtree.entries()
     }
   }
 
+  /** Collect pending import and lifecycle tasks without intermediate array copies. */
+  private collectTasks(tasks: Promise<unknown>[]): void {
+    for (const id in this.store) {
+      const entry = this.store[id]
+      const task = entry._initTask || entry.fiber?.inertia
+      if (isNonNullable(task)) tasks.push(task)
+      if (entry.subtree) entry.subtree.collectTasks(tasks)
+    }
+  }
+
   /** Return pending import and lifecycle tasks owned by this tree. */
   getTasks() {
-    return [...this.entries()]
-      .map(entry => entry._initTask || entry.fiber?.inertia)
-      .filter(isNonNullable)
+    const tasks: Promise<unknown>[] = []
+    this.collectTasks(tasks)
+    return tasks
   }
 
   /** Wait until this tree has no pending import or lifecycle tasks. */

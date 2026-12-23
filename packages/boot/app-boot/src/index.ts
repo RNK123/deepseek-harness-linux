@@ -7,7 +7,7 @@
  */
 
 import { pathToFileURL } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync, type BigIntStats } from 'node:fs'
 import { inspect, parseEnv } from 'node:util'
 import { captureStartupComposition, type StartupCompositionDiagnostic } from './startup-diagnostics.ts'
 export type { StartupCompositionDiagnostic, StartupPluginState, StartupServiceState } from './startup-diagnostics.ts'
@@ -580,15 +580,61 @@ async function resume(ctx: Context, invalidated: readonly Entry[]): Promise<void
  * @param file - absolute path of the patch file.
  * @returns the parsed patches, or `undefined` when the file does not exist.
  */
-export function loadOptionalPatches(binName: string, file: string): PatchOptions[] | undefined {
+interface CachedPatchFile {
+  mtimeNs: bigint
+  ctimeNs: bigint
+  size: bigint
+  ino: bigint
+  patches: PatchOptions[]
+}
+
+const patchFileCache = new Map<string, CachedPatchFile>()
+
+function loadCachedPatches(
+  binName: string, file: string, label: 'patches' | 'overlay', optional: boolean,
+): PatchOptions[] | undefined {
+  let stat: BigIntStats
+  try {
+    stat = statSync(file, { bigint: true })
+  } catch (error) {
+    if (optional && (error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+    throw new Error(`${binName}: failed to read ${label} ${file}: ${String(error)}`)
+  }
+  const key = resolve(file)
+  if (stat.isFile()) {
+    const cached = patchFileCache.get(key)
+    if (
+      cached !== undefined
+      && cached.mtimeNs === stat.mtimeNs
+      && cached.ctimeNs === stat.ctimeNs
+      && cached.size === stat.size
+      && cached.ino === stat.ino
+    ) {
+      return structuredClone(cached.patches)
+    }
+  }
   let content: string
   try {
     content = readFileSync(file, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
-    throw new Error(`${binName}: failed to read patches ${file}: ${String(error)}`)
+    if (optional && (error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+    throw new Error(`${binName}: failed to read ${label} ${file}: ${String(error)}`)
   }
-  return parsePatchList(binName, file, content, 'patches')
+  const patches = parsePatchList(binName, file, content, label)
+  if (stat.isFile()) {
+    patchFileCache.set(key, {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      patches,
+    })
+  }
+  return structuredClone(patches)
+}
+
+export function loadOptionalPatches(binName: string, file: string): PatchOptions[] | undefined {
+  return loadCachedPatches(binName, file, 'patches', true)
 }
 
 /**
@@ -601,13 +647,7 @@ export function loadOptionalPatches(binName: string, file: string): PatchOptions
  * @returns the parsed patch list.
  */
 export function loadOverlayPatches(binName: string, file: string): PatchOptions[] {
-  let content: string
-  try {
-    content = readFileSync(file, 'utf8')
-  } catch (error) {
-    throw new Error(`${binName}: failed to read overlay ${file}: ${String(error)}`)
-  }
-  return parsePatchList(binName, file, content, 'overlay')
+  return loadCachedPatches(binName, file, 'overlay', false)!
 }
 
 /** Convert inserted filesystem paths to file URLs, anchoring relative paths beside the patch; keep assertion names literal. */

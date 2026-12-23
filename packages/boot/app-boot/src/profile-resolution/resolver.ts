@@ -105,6 +105,57 @@ interface CompiledEntry extends RuntimeResolutionEntry {
   readonly realDir: string
 }
 
+interface ResolverCache {
+  readonly realpaths: Map<string, string>
+  readonly exists: Map<string, boolean>
+  readonly manifests: Map<string, Record<string, unknown> | null>
+  readonly peerNames: Map<string, ReadonlySet<string>>
+  readonly requires: Map<string, ReturnType<typeof createRequire>>
+}
+
+function createResolverCache(): ResolverCache {
+  return {
+    realpaths: new Map(),
+    exists: new Map(),
+    manifests: new Map(),
+    peerNames: new Map(),
+    requires: new Map(),
+  }
+}
+
+function cachedExists(path: string, cache?: ResolverCache): boolean {
+  if (cache === undefined) return existsSync(path)
+  const cached = cache.exists.get(path)
+  if (cached !== undefined) return cached
+  const present = existsSync(path)
+  cache.exists.set(path, present)
+  return present
+}
+
+function cachedManifest(manifestPath: string, cache?: ResolverCache): Record<string, unknown> | null {
+  if (cache !== undefined && cache.manifests.has(manifestPath)) {
+    return cache.manifests.get(manifestPath)!
+  }
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+    cache?.manifests.set(manifestPath, manifest)
+    return manifest
+  } catch (_error) {
+    cache?.manifests.set(manifestPath, null)
+    return null
+  }
+}
+
+function cachedRequire(anchor: string, cache?: ResolverCache): ReturnType<typeof createRequire> {
+  if (cache === undefined) return createRequire(anchor)
+  let req = cache.requires.get(anchor)
+  if (req === undefined) {
+    req = createRequire(anchor)
+    cache.requires.set(anchor, req)
+  }
+  return req
+}
+
 interface CompiledResolution {
   readonly entries: ReadonlyMap<string, CompiledEntry>
   readonly bundlePlugins: ReadonlyMap<string, string>
@@ -117,6 +168,7 @@ interface CompiledResolution {
   readonly localPackageNames: ReadonlySet<string>
   readonly esmRoutes: ResolutionRoutes
   readonly cjsRoutes: ResolutionRoutes
+  readonly cache: ResolverCache
 }
 
 /** A successor resolution the running process cannot adopt, such as a retained mapping in another directory; it waits for a restart. */
@@ -174,22 +226,33 @@ export function barePackageName(request: string): string | undefined {
 /** The JavaScript and native real paths of an existing directory; none for a directory that no longer exists. */
 function realSpellings(path: string): string[] {
   try {
+    const canonical = realpathSync(path)
+    // On POSIX filesystems realpathSync and realpathSync.native resolve symlinks identically;
+    // only Windows needs both spellings (e.g. 8.3 short paths vs canonical paths).
+    if (process.platform !== 'win32') return [canonical]
     // A packed worker's file system has no native realpath.
     const native: unknown = Reflect.get(realpathSync, 'native')
-    return [realpathSync(path), ...typeof native === 'function' ? [String(Reflect.apply(native, realpathSync, [path]))] : []]
+    return [canonical, ...typeof native === 'function' ? [String(Reflect.apply(native, realpathSync, [path]))] : []]
   } catch (_error) {
     // A removed previous directory keeps only its recorded spelling.
     return []
   }
 }
 
-function canonicalPath(path: string): string {
+function canonicalPath(path: string, cache?: ResolverCache): string {
+  if (cache !== undefined) {
+    const cached = cache.realpaths.get(path)
+    if (cached !== undefined) return cached
+  }
+  let resolved: string
   try {
-    return realpathSync(path)
+    resolved = realpathSync(path)
   } catch {
     // A runtime resolution may name a profile scope before that directory is materialized.
-    return resolve(path)
+    resolved = resolve(path)
   }
+  cache?.realpaths.set(path, resolved)
+  return resolved
 }
 
 function prefixes(path: string): readonly string[] {
@@ -199,8 +262,9 @@ function prefixes(path: string): readonly string[] {
 }
 
 function compileResolution(resolution: RuntimeResolution): CompiledResolution {
+  const cache = createResolverCache()
   return {
-    entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: canonicalPath(entry.packageDir) }])),
+    entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: canonicalPath(entry.packageDir, cache) }])),
     bundlePlugins: new Map((resolution.bundlePlugins ?? []).map(plugin => [plugin.name, plugin.bundleDir])),
     profilesDir: resolution.profilesDir,
     profileDir: resolution.profileDir,
@@ -213,6 +277,7 @@ function compileResolution(resolution: RuntimeResolution): CompiledResolution {
     localPackageNames: new Set(resolution.localPackageNames),
     esmRoutes: new Map(),
     cjsRoutes: new Map(),
+    cache,
   }
 }
 
@@ -242,17 +307,16 @@ function findInterceptionLayer(path: string, resolution: CompiledResolution): In
 }
 
 /** Package names a directory's current manifest lists as peers; an unreadable manifest lists none. */
-function readPeerNames(directory: string): ReadonlySet<string> {
-  try {
-    const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as {
-      peerDependencies?: unknown
-    }
-    const peers = manifest.peerDependencies
-    return new Set(peers !== null && typeof peers === 'object' ? Object.keys(peers) : [])
-  } catch (_error) {
-    // Node reports the unreadable or invalid manifest itself when it resolves the package's own imports.
-    return new Set()
+function readPeerNames(directory: string, cache?: ResolverCache): ReadonlySet<string> {
+  if (cache !== undefined) {
+    const cached = cache.peerNames.get(directory)
+    if (cached !== undefined) return cached
   }
+  const manifest = cachedManifest(join(directory, 'package.json'), cache)
+  const peers = manifest?.peerDependencies
+  const names = new Set(peers !== null && typeof peers === 'object' ? Object.keys(peers) : [])
+  cache?.peerNames.set(directory, names)
+  return names
 }
 
 function startsWithin(path: string, roots: readonly string[]): boolean {
@@ -274,10 +338,10 @@ function profileChild(path: string, treePrefix: string): string {
   return treePrefix + (end < 0 ? rest : rest.slice(0, end))
 }
 
-function nativePackageDir(parent: string, name: string): string | undefined {
-  for (const searchPath of createRequire(parent).resolve.paths(name) as string[]) {
+function nativePackageDir(parent: string, name: string, cache?: ResolverCache): string | undefined {
+  for (const searchPath of cachedRequire(parent, cache).resolve.paths(name) as string[]) {
     const candidate = join(searchPath, name)
-    if (existsSync(join(candidate, 'package.json'))) return candidate
+    if (cachedExists(join(candidate, 'package.json'), cache)) return candidate
   }
   return undefined
 }
@@ -292,18 +356,13 @@ function localPackageCandidate(searchPath: string, name: string, flavor: 'esm' |
   return found ? candidate : undefined
 }
 
-function selfReferenceName(parent: string): string | false | null {
+function selfReferenceName(parent: string, cache?: ResolverCache): string | false | null {
   let current = dirname(parent)
   while (true) {
     const manifestPath = join(current, 'package.json')
-    if (existsSync(manifestPath)) {
-      let manifest: Record<string, unknown>
-      try {
-        manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-      } catch (_error) {
-        // Only Node decides whether this request consumes an invalid package manifest.
-        return null
-      }
+    if (cachedExists(manifestPath, cache)) {
+      const manifest = cachedManifest(manifestPath, cache)
+      if (manifest === null) return null
       return typeof manifest.name === 'string' && manifest.exports != null
         ? manifest.name
         : false
@@ -365,18 +424,21 @@ function packageSearchPaths(
     : cjs._nodeModulePaths(dirname(entry.declarer))
 }
 
-function localCandidateOwnsResolution(candidate: string, resolved: string, request: string, name: string): boolean {
+function localCandidateOwnsResolution(
+  candidate: string, resolved: string, request: string, name: string, cache?: ResolverCache,
+): boolean {
   if (startsWithin(resolved, prefixes(candidate))) return true
-  if (sameResolution(candidate, resolved)) return true
-  if (['.js', '.json', '.node'].some(extension => sameResolution(candidate + extension, resolved))) return true
+  if (sameResolution(candidate, resolved, cache)) return true
+  if (['.js', '.json', '.node'].some(extension => sameResolution(candidate + extension, resolved, cache))) return true
   /* v8 ignore next -- a bounded native lookup can escape a candidate only through its root legacy main */
   if (request !== name) return false
   try {
-    const manifest = JSON.parse(readFileSync(join(candidate, 'package.json'), 'utf8')) as Record<string, unknown>
+    const manifestPath = join(candidate, 'package.json')
+    const manifest = cachedManifest(manifestPath, cache)
     /* v8 ignore next -- a bounded native lookup outside the package directory requires a legacy main */
-    if (typeof manifest.main !== 'string') return false
-    const main = createRequire(join(candidate, 'package.json')).resolve(resolve(candidate, manifest.main))
-    return sameResolution(main, resolved)
+    if (manifest === null || typeof manifest.main !== 'string') return false
+    const main = cachedRequire(manifestPath, cache).resolve(resolve(candidate, manifest.main))
+    return sameResolution(main, resolved, cache)
   } catch (_error) {
     // Native resolution already owns malformed manifests and missing legacy entries.
     /* v8 ignore next -- this helper runs only after the same native resolution succeeded */
@@ -389,9 +451,9 @@ function isUnselectedPackageMiss(error: unknown): boolean {
   return failure.code === 'MODULE_NOT_FOUND' && failure.path === undefined
 }
 
-function sameResolution(left: string, right: string): boolean {
+function sameResolution(left: string, right: string, cache?: ResolverCache): boolean {
   if (left === right) return true
-  return canonicalPath(left) === canonicalPath(right)
+  return canonicalPath(left, cache) === canonicalPath(right, cache)
 }
 
 /** A directory as given and in its JavaScript and native real paths, each with a trailing separator. */
@@ -577,7 +639,7 @@ class ResolutionRouter {
     if (name === undefined) return undefined
 
     if (parentRoutes.selfReferenceName === undefined || !memo) {
-      parentRoutes.selfReferenceName = selfReferenceName(parent)
+      parentRoutes.selfReferenceName = selfReferenceName(parent, resolution.cache)
     }
     if (parentRoutes.selfReferenceName === name || parentRoutes.selfReferenceName === null) {
       const state = { route: { kind: 'native' as const } }
@@ -601,7 +663,7 @@ class ResolutionRouter {
         try {
           const resolved = cjs.resolveNative(localSearchPaths)
           const selected = candidates.find(candidate => (
-            localCandidateOwnsResolution(candidate, resolved, request, name)
+            localCandidateOwnsResolution(candidate, resolved, request, name, resolution.cache)
           ))
           if (selected !== undefined) {
             const state = {
@@ -646,12 +708,12 @@ class ResolutionRouter {
     const searchPaths = flavor === 'esm' ? ancestors : createRequire(parent).resolve.paths(name) as string[]
     for (const searchPath of searchPaths) {
       const directory = dirname(searchPath)
-      if (ancestorSet.has(searchPath) && readPeerNames(directory).has(name)) {
+      if (ancestorSet.has(searchPath) && readPeerNames(directory, resolution.cache).has(name)) {
         const route: ResolutionRoute = { kind: 'interception', entry: target, after: join(dirname(directory), 'package.json') }
         if (cjs === undefined) return { route }
         try {
           const resolved = cjs.resolveEntry(target, route.after)
-          if (localCandidateOwnsResolution(target.packageDir, resolved, request, name)) {
+          if (localCandidateOwnsResolution(target.packageDir, resolved, request, name, resolution.cache)) {
             return { route, packageDir: target.packageDir, cjs: resolved }
           }
         } catch (error) {
@@ -665,7 +727,7 @@ class ResolutionRouter {
       if (cjs === undefined) return { route: { kind: 'native', packageDir: candidate }, packageDir: candidate }
       try {
         const resolved = cjs.resolveNative([searchPath])
-        if (localCandidateOwnsResolution(candidate, resolved, request, name)) {
+        if (localCandidateOwnsResolution(candidate, resolved, request, name, resolution.cache)) {
           return { route: { kind: 'native', packageDir: candidate }, packageDir: candidate, cjs: resolved }
         }
       } catch (error) {
@@ -753,7 +815,7 @@ class ResolutionRouter {
     } catch {
       return undefined
     }
-    const found = nativePackageDir(parent, name)
+    const found = nativePackageDir(parent, name, this.current.cache)
     if (state !== undefined && found !== undefined) state.packageDir = found
     return found
   }

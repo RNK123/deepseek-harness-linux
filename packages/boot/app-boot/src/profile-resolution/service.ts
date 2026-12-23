@@ -59,6 +59,7 @@ function readPackage(dir: string, fallbackName: string): PluginPackage | undefin
 /** Package lookup shared by metadata consumers in one profile process. */
 export class PluginPackages extends Service {
   private packages = new Map<string, PluginPackage | undefined>()
+  private packageDirs = new Map<string, string | undefined>()
   private readonly interception: RuntimeInterception | undefined
   private disposeWorkerResolution: (() => void) | undefined
   private current: RuntimeResolution | undefined
@@ -93,6 +94,7 @@ export class PluginPackages extends Service {
     this.interception.replace(successor)
     this.current = successor
     this.packages = new Map()
+    this.packageDirs = new Map()
     this.disposeWorkerResolution?.()
     this.disposeWorkerResolution = registerWorkerResolution(successor)
   }
@@ -119,9 +121,18 @@ export class PluginPackages extends Service {
   packageOf(specifier: string, parentURL: string): PluginPackage | undefined {
     const name = barePackageName(specifier)
     if (name === undefined) return undefined
-    const dir = this.interception === undefined
-      ? packageDirFromParent(name, parentURL)
-      : this.interception.packageDir(name, parentURL)
+    let dir: string | undefined
+    if (this.interception !== undefined) {
+      dir = this.interception.packageDir(name, parentURL)
+    } else {
+      const dirKey = `${name}\0${parentURL}`
+      if (this.packageDirs.has(dirKey)) {
+        dir = this.packageDirs.get(dirKey)
+      } else {
+        dir = packageDirFromParent(name, parentURL)
+        this.packageDirs.set(dirKey, dir)
+      }
+    }
     if (dir === undefined) return undefined
     const key = JSON.stringify({ dir, name })
     if (!this.packages.has(key)) this.packages.set(key, readPackage(dir, name))
