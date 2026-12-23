@@ -1,0 +1,59 @@
+# Maintainer: RNK123 <108535673+RNK123@users.noreply.github.com>
+# CachyOS / Arch Linux PKGBUILD — build with: makepkg -si
+# Update: refreshed automatically on release, or bump pkgver/_version and run `updpkgsums`.
+pkgname=deepseek-harness-bin
+pkgver=0.3.0rc4
+pkgrel=8
+_version=0.3.0-rc.4
+_tag=v${_version}
+pkgdesc="DeepSeek Harness desktop app for CachyOS (AppImage)"
+arch=('x86_64')
+url="https://github.com/RNK123/deepseek-harness-linux"
+license=('MIT')
+depends=('alsa-lib' 'gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret' 'mesa' 'libappindicator')
+provides=('deepseek-harness')
+conflicts=('deepseek-harness')
+options=(!strip)
+
+source=(
+  "deepseek-harness.png::https://raw.githubusercontent.com/RNK123/deepseek-harness-linux/master/apps/desktop/resources/icon.png"
+  "deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage::https://github.com/RNK123/deepseek-harness-linux/releases/download/${_tag}/deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage"
+)
+sha256sums=(
+  'b00f92a591e7af73d54ed911ca5579e2dcf1dd8a0247315706d4e2b2d56b6eb4'
+  '7df83bd927065f75df82f510907b7b79dceafe1bc9cddde8979578f358c4280b'
+)
+
+package() {
+  local appimage="deepseek-harness-${_version}-linux-x86_64-unsigned.AppImage"
+
+  # Extract the AppImage payload at install time so installed users launch the
+  # already-extracted AppDir directly, avoiding ~1.4 s of squashfs/FUSE reads.
+  # --appimage-extract does not require FUSE. The type-2 runtime requires the
+  # executable filename to contain no spaces, which this name satisfies.
+  chmod +x "$srcdir/$appimage"
+  ( cd "$srcdir" && "./$appimage" --appimage-extract )
+  install -d "$pkgdir/opt/deepseek-harness"
+  cp -a "$srcdir/squashfs-root/." "$pkgdir/opt/deepseek-harness/"
+
+  install -d "$pkgdir/usr/bin"
+  ln -s /opt/deepseek-harness/AppRun "$pkgdir/usr/bin/deepseek-harness"
+  install -Dm644 "$srcdir/deepseek-harness.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/deepseek-harness.png"
+
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/deepseek-harness.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=DeepSeek Harness
+Comment=DeepSeek Harness desktop client
+Exec=/opt/deepseek-harness/AppRun %U
+Icon=deepseek-harness
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=dsh-desktop
+MimeType=x-scheme-handler/dsh;
+EOF
+  chmod 644 "$pkgdir/usr/share/applications/deepseek-harness.desktop"
+}

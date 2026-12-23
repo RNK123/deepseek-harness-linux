@@ -107,6 +107,9 @@ export function createElectronBuilderConfig(
     installWindowsNsisBootstrapSigner({ sign: windowsSigner })
   }
   const update = unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)
+  const linuxFeedUrl = resolvedPlatform === 'linux' && update === undefined
+    ? env.DSH_DESKTOP_LINUX_FEED_URL?.trim() || undefined
+    : undefined
   if (preparedRuntime !== undefined) buildPaths.dsh = preparedRuntime
   // electron-builder merges extraMetadata into the packaged manifest, so a build version here reaches
   // the artifact names, the update feed, and the installed app.getVersion() the updater compares against.
@@ -268,8 +271,10 @@ export function createElectronBuilderConfig(
       syncDesktopName: true,
       executableName: 'deepseek-harness',
       executableArgs: [],
-      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
+      icon: fileURLToPath(new URL('../resources/icon.png', import.meta.url)),
       category: 'Development',
+      maintainer: 'RNK123 <108535673+RNK123@users.noreply.github.com>',
+      synopsis: 'DeepSeek Harness desktop client',
       target: ['AppImage'],
     },
     nsis: {
@@ -285,6 +290,10 @@ export function createElectronBuilderConfig(
       differentialPackage: true,
     },
     detectUpdateChannel: false,
-    publish: update === undefined ? null : [{ provider: 'generic', url: update.publicUrl, channel: update.channel }],
+    publish: update !== undefined
+      ? [{ provider: 'generic', url: update.publicUrl, channel: update.channel }]
+      : (linuxFeedUrl !== undefined
+        ? [{ provider: 'generic', url: linuxFeedUrl, channel: resolveDesktopUpdateChannel(env) }]
+        : null),
   }
 }

@@ -1,0 +1,279 @@
+name: Sync upstream release
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/desktop-host/**'
+      - 'apps/web/**'
+      - 'apps/cli/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/linux-desktop.yml'
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      GH_REPO: ${{ github.repository }}
+      # A push made with SYNC_TOKEN starts linux-desktop.yml through its tag
+      # trigger, so the explicit dispatch below is skipped to avoid a double build.
+      PAT_PUSH: ${{ secrets.SYNC_TOKEN != '' && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          # GITHUB_TOKEN cannot push changes to workflow files when upstream edits them.
+          # SYNC_TOKEN: fine-grained PAT for this repository with Contents + Workflows read/write.
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - uses: pnpm/action-setup@v5.0.0
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+          cache: 'pnpm'
+
+      - name: Find the newest upstream release
+        id: upstream
+        run: |
+          version="$(git ls-remote --tags --refs https://github.com/deepseek-ai/deepseek-harness.git 'dsh-v*' \
+            | node -e '
+              const fs = require("node:fs");
+              const parse = (v) => {
+                const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v);
+                if (!m) return null;
+                return {
+                  major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]),
+                  pre: m[4] ? m[4].split(".").map(p => /^\d+$/.test(p) ? Number(p) : p) : null,
+                };
+              };
+              const cmp = (a, b) => {
+                for (const k of ["major", "minor", "patch"]) if (a[k] !== b[k]) return a[k] - b[k];
+                if (!a.pre && !b.pre) return 0;
+                if (!a.pre) return 1;
+                if (!b.pre) return -1;
+                const n = Math.max(a.pre.length, b.pre.length);
+                for (let i = 0; i < n; i++) {
+                  if (i >= a.pre.length) return -1;
+                  if (i >= b.pre.length) return 1;
+                  const x = a.pre[i], y = b.pre[i];
+                  if (x === y) continue;
+                  if (typeof x === "number" && typeof y === "number") return x - y;
+                  if (typeof x === "number") return -1;
+                  if (typeof y === "number") return 1;
+                  return x < y ? -1 : 1;
+                }
+                return 0;
+              };
+              const versions = fs.readFileSync(0, "utf8").split(/\r?\n/)
+                .map(line => line.split("refs/tags/dsh-v")[1])
+                .filter(Boolean)
+                .map(raw => ({ raw, parsed: parse(raw) }))
+                .filter(entry => entry.parsed !== null)
+                .sort((a, b) => cmp(a.parsed, b.parsed));
+              if (!versions.length) process.exit(1);
+              process.stdout.write(versions.at(-1).raw);
+            ')"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=dsh-v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Compare versions
+        id: compare
+        run: |
+          current="$(node -p "require('./apps/desktop/package.json').version")"
+          target="${{ steps.upstream.outputs.version }}"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          needed="$(node -e '
+            const [current, target] = process.argv.slice(1);
+            const parse = (v) => {
+              const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v);
+              if (!m) throw new Error(`invalid semver: ${v}`);
+              return {
+                major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]),
+                pre: m[4] ? m[4].split(".").map(p => /^\d+$/.test(p) ? Number(p) : p) : null,
+              };
+            };
+            const cmp = (a, b) => {
+              for (const k of ["major", "minor", "patch"]) if (a[k] !== b[k]) return a[k] - b[k];
+              if (!a.pre && !b.pre) return 0;
+              if (!a.pre) return 1;
+              if (!b.pre) return -1;
+              const n = Math.max(a.pre.length, b.pre.length);
+              for (let i = 0; i < n; i++) {
+                if (i >= a.pre.length) return -1;
+                if (i >= b.pre.length) return 1;
+                const x = a.pre[i], y = b.pre[i];
+                if (x === y) continue;
+                if (typeof x === "number" && typeof y === "number") return x - y;
+                if (typeof x === "number") return -1;
+                if (typeof y === "number") return 1;
+                return x < y ? -1 : 1;
+              }
+              return 0;
+            };
+            process.stdout.write(cmp(parse(target), parse(current)) > 0 ? "true" : "false");
+          ' "$current" "$target")"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          if [ "$needed" = "true" ]; then
+            echo "update available: $current -> $target"
+          else
+            echo "up to date: $current (newest upstream release: $target)"
+          fi
+
+      - name: Release the current version if needed
+        if: steps.compare.outputs.needed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          current="${{ steps.compare.outputs.current }}"
+          tag="v$current"
+          tag_commit="$(git rev-parse -q --verify "$tag^{commit}" || true)"
+          if [ -n "$tag_commit" ] && [ "$tag_commit" = "$(git rev-parse HEAD)" ]; then
+            if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+              echo "release $tag is current"
+              exit 0
+            fi
+            if gh run list --repo "$GH_REPO" --workflow linux-desktop.yml --commit "$tag_commit" --status in_progress --json databaseId --jq 'length > 0' | grep -q true \
+              || gh run list --repo "$GH_REPO" --workflow linux-desktop.yml --commit "$tag_commit" --status queued --json databaseId --jq 'length > 0' | grep -q true; then
+              echo "linux-desktop.yml is already queued or running for $tag ($tag_commit)"
+              exit 0
+            fi
+            echo "release $tag is missing; dispatching linux-desktop.yml"
+            gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "$tag"
+            exit 0
+          fi
+          if [ -n "$tag_commit" ] && git diff --quiet "$tag_commit..HEAD" -- \
+            apps/desktop apps/desktop-host apps/web apps/cli packages \
+            package.json pnpm-lock.yaml .github/workflows/linux-desktop.yml; then
+            echo "no release-relevant changes since $tag"
+            exit 0
+          fi
+          echo "moving $tag to $(git rev-parse --short HEAD) and releasing"
+          git tag -f "$tag" HEAD
+          git push -f origin "$tag"
+          [ -n "$PAT_PUSH" ] || gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "$tag"
+
+      - name: Rebase Linux commits onto the new upstream release
+        if: steps.compare.outputs.needed == 'true'
+        run: |
+          target="${{ steps.upstream.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git fetch --tags --force upstream
+          target_commit="$(git rev-parse "$target^{commit}")"
+          old_base_tag="$(git describe --tags --abbrev=0 --match 'dsh-v*' master)"
+          old_base="$(git rev-parse "$old_base_tag^{commit}")"
+
+          # A conflicting rebase can be resolved manually on branch sync/resolved-<tag>.
+          resolved="sync/resolved-$target"
+          if git fetch origin "refs/heads/$resolved:refs/remotes/origin/$resolved" 2>/dev/null; then
+            r="origin/$resolved"
+            git merge-base --is-ancestor "$target_commit" "$r" \
+              || { echo "::error::$resolved is not based on $target"; exit 1; }
+            echo "using hand-resolved branch $resolved ($(git rev-parse --short "$r"))"
+            git checkout --no-track -B master "$r"
+            exit 0
+          fi
+
+          echo "rebasing commits after $old_base_tag ($old_base) onto $target ($target_commit)"
+          is_pruned_path() {
+            case "$1" in
+              .github/workflows/linux-desktop.yml|.github/workflows/sync-upstream.yml) return 1 ;;
+              .github/workflows/*.yml|.gitlab-ci.yml|.github/pull_request_template.md) return 0 ;;
+              .github/issue-management/*|.github/preview-sizing/*|.github/review-ownership/*|.github/stale-pull-requests/*) return 0 ;;
+              README.zh.md|CONTRIBUTING.zh.md) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          if ! git rebase --onto "$target_commit" "$old_base" master; then
+            while [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; do
+              unmerged="$(git diff --name-only --diff-filter=U)"
+              [ -n "$unmerged" ] || exit 1
+              while IFS= read -r file; do
+                if is_pruned_path "$file"; then
+                  git rm -f -- "$file"
+                else
+                  echo "::error::conflict on non-pruned file during rebase: $file"
+                  exit 1
+                fi
+              done <<< "$unmerged"
+              if git diff --cached --quiet; then
+                GIT_EDITOR=true git rebase --skip || true
+              else
+                GIT_EDITOR=true git rebase --continue || true
+              fi
+            done
+          fi
+
+          # Prune any newly added upstream workflows so only our two workflows stay active.
+          find .github/workflows -maxdepth 1 -type f -name '*.yml' \
+            ! -name 'linux-desktop.yml' ! -name 'sync-upstream.yml' -delete
+          if ! git diff --quiet -- .github/workflows; then
+            git add -A .github/workflows
+            git commit -m "chore(ci): prune newly added upstream workflows"
+          fi
+
+      - name: Verify the rebased tree
+        if: steps.compare.outputs.needed == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run test:linux
+
+      - name: Push and start the release
+        if: steps.compare.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ steps.upstream.outputs.version }}"
+          git push --force-with-lease origin master
+          git tag -f "v$version" HEAD
+          git push -f origin "v$version"
+          [ -n "$PAT_PUSH" ] || gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "v$version"
+
+      - name: Keep scheduled workflows enabled
+        if: steps.compare.outputs.needed != 'true'
+        run: |
+          last="$(git log -1 --format=%ct -- .github/keepalive 2>/dev/null || echo 0)"
+          now="$(date +%s)"
+          if [ $((now - last)) -gt 2592000 ]; then
+            date -u +%FT%TZ > .github/keepalive
+            git add .github/keepalive
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore: keep scheduled workflows enabled"
+            git push origin master
+          fi
+
+      - name: Report a blocked sync
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create upstream-sync --repo "$GH_REPO" --color FBCA04 --description "Upstream sync blocked" 2>/dev/null || true
+          body="Upstream sync failed for ${{ steps.upstream.outputs.tag || 'the current release' }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          existing="$(gh issue list --repo "$GH_REPO" --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GH_REPO" --body "$body" || echo "::warning::could not comment on issue #$existing"
+          else
+            gh issue create --repo "$GH_REPO" --title "Upstream sync blocked: ${{ steps.upstream.outputs.tag || 'unknown' }}" --label upstream-sync --body "$body" \
+              || echo "::warning::could not open upstream-sync issue (are Issues enabled on $GH_REPO?)"
+          fi

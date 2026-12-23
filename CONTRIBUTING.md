@@ -1,23 +1,32 @@
 # Contributing
 
-English | [中文](CONTRIBUTING.zh.md)
+This repository packages the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) desktop app for CachyOS (`PKGBUILD`) and `x86_64` AppImage.
 
-Thank you for your interest in contributing to DeepSeek Harness!
+Upstream agent, runtime, plugin, and web UI issues belong in [deepseek-ai/deepseek-harness discussions](https://github.com/deepseek-ai/deepseek-harness/discussions); this repository only maintains the CachyOS / AppImage packaging layer.
 
-We deeply believe in the power of open source communities, and that belief has shaped this project from the very beginning.
+## Local development
 
-DeepSeek Harness is still at an early stage and under active development. We are sorry that we cannot accept external pull requests at the moment. However, contributing code to this repository is far from the only way to help. There are many other ways to get involved:
+```sh
+git clone https://github.com/RNK123/deepseek-harness-linux
+cd deepseek-harness-linux
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run test:linux
+```
 
-- Identify and report issues or bugs in GitHub Discussions:
-  - Upvote discussions that you would like to bring to the team's attention. We are a very small team and may not be able to reply to every post, but we monitor them and consider them when allocating resources.
-- Contribute to the ecosystem:
-  - Create a plugin that excites you and share it with others:
-    - Associate your GitHub project with the `dsh-plugin` topic to help others discover your plugin.
-  - Write blog posts and how-to guides about DeepSeek Harness.
-  - Answer questions and help other members of the community.
+To build the local `x86_64` AppImage:
 
-DeepSeek Harness is designed to be deeply customizable. We do not believe that packages in the official repository are inherently more important than packages created by the community. You may consider this repository an idea, an official showcase, and a source of inspiration, but not a mandate from us.
+```sh
+pnpm run build
+pnpm run package:desktop:linux:x64:local
+```
 
-We have already seen exciting projects emerge from the community, and we hope to see the ecosystem continue to grow in its own directions.
+Artifacts land in `apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/`.
 
-Into the unknown.
+## Pull requests
+
+Keep changes minimal and confined to the packaging surface (`apps/desktop/scripts/electron-builder-config.mjs`, `packaging/arch/`, `scripts/refresh-arch-hashes.py`, `.github/workflows/linux-desktop.yml`, `.github/workflows/sync-upstream.yml`, and docs) so automated upstream rebases stay clean.
+
+## License
+
+Contributions are licensed under the MIT License in [LICENSE](LICENSE).
