@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
 import { localDragResource } from './file-drag.ts'
-import * as sharedTexture from './shared-texture.ts'
+
 
 import type { DesktopQuitInspection } from './quit-inspection.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
@@ -181,11 +181,14 @@ async function main(): Promise<void> {
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
   const { installDesktopQuitInspection } = await import('./quit-inspection.ts')
   control.quitInspection = installDesktopQuitInspection(ctx)
-  if (receiverPath !== undefined) ctx.provide('desktopFrameReceiver', { path: receiverPath })
-  await Promise.all([
-    ctx.plugin(sharedTexture),
+  const plugins: Promise<unknown>[] = [
     ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await(),
-  ])
+  ]
+  if (receiverPath !== undefined) {
+    ctx.provide('desktopFrameReceiver', { path: receiverPath })
+    plugins.push(import('./shared-texture.ts').then(sharedTexture => ctx.plugin(sharedTexture)))
+  }
+  await Promise.all(plugins)
   const { installPlatformSessionPublisher } = await import('./platform-session.ts')
   installPlatformSessionPublisher(ctx, (session) => {
     if (process.connected) process.send?.({ type: 'platform-session', session })

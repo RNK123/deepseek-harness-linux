@@ -22,7 +22,7 @@ export async function installLinuxAppImageEntry(dataHome: string, image: string,
     await promisify(execFile)('update-desktop-database', [directory], { env: scrubbedParentEnv(), timeout: 10_000 })
   },
 ): Promise<void> {
-  const launch = await updateLaunch(dataHome, image)
+  const { launch, changed: launchChanged } = await updateLaunch(dataHome, image)
   const entry = join(dataHome, 'applications', 'deepseek-harness.desktop')
   const info = await lstat(entry).catch((error: unknown) => {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
@@ -41,12 +41,19 @@ export async function installLinuxAppImageEntry(dataHome: string, image: string,
   const iconValue = iconPath.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r').replaceAll('\t', '\\t')
   // GIO resolves the first Exec token before expanding %% in launcher paths.
   const content = template.replace(/^Icon=.+$/mu, () => `Icon=${iconValue}`).replace(/^Exec=.+$/mu, () => `${execLine}\n${owned}`)
-  await writeFileAtomic(iconPath, await readFile(join(resources, 'icon.png')), { mode: 0o644 })
-  if (previous !== content) await writeFileAtomic(entry, content, { mode: 0o644 })
-  await refresh(dirname(entry))
+  const iconBytes = await readFile(join(resources, 'icon.png'))
+  const previousIcon = await readFile(iconPath).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    throw error
+  })
+  const iconChanged = previousIcon === undefined || !previousIcon.equals(iconBytes)
+  if (iconChanged) await writeFileAtomic(iconPath, iconBytes, { mode: 0o644 })
+  const entryChanged = previous !== content
+  if (entryChanged) await writeFileAtomic(entry, content, { mode: 0o644 })
+  if (launchChanged || iconChanged || entryChanged) await refresh(dirname(entry))
 }
 
-async function updateLaunch(dataHome: string, image: string): Promise<string> {
+async function updateLaunch(dataHome: string, image: string): Promise<{ launch: string; changed: boolean }> {
   if (!isAbsolute(image) || /[\r\n\0]/u.test(image)) {
     throw /* plain-error: The AppImage runtime supplies an absolute executable path representable in Exec. */ new TypeError('Invalid AppImage path for desktop registration')
   }
@@ -55,8 +62,10 @@ async function updateLaunch(dataHome: string, image: string): Promise<string> {
     throw /* plain-error: The desktop entry requires an absolute, single-line executable path. */ new TypeError('Invalid XDG data path for desktop registration')
   }
   await mkdir(dirname(launch), { recursive: true })
+  let changed = false
   try {
     await symlink(image, launch)
+    changed = true
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
     // The app owns this link even after a partial install. readlink rejects regular files.
@@ -64,9 +73,10 @@ async function updateLaunch(dataHome: string, image: string): Promise<string> {
       const temporary = `${launch}.${randomUUID()}`
       await symlink(image, temporary)
       try { await rename(temporary, launch) } catch (renameError) { await unlink(temporary); throw renameError }
+      changed = true
     }
   }
-  return launch
+  return { launch, changed }
 }
 
 /**
