@@ -19,6 +19,7 @@ const HELPER_FILES = {
 }
 
 const cache: Dict<Promise<Resolve | undefined>> = Object.create(null)
+const scopeCache = new Map<string, string>()
 
 const RENAME_RETRIES = 10
 const RENAME_BACKOFF = 20
@@ -34,8 +35,19 @@ function isTransientRenameError(error: unknown) {
 
 /** Nearest ancestor of `dir` that owns a `package.json`, if any. */
 function findScope(dir: string) {
+  const visited: string[] = []
   while (true) {
-    if (fs.existsSync(path.join(dir, 'package.json'))) return dir
+    const cached = scopeCache.get(dir)
+    if (cached !== undefined) {
+      for (const item of visited) scopeCache.set(item, cached)
+      return cached
+    }
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      scopeCache.set(dir, dir)
+      for (const item of visited) scopeCache.set(item, dir)
+      return dir
+    }
+    visited.push(dir)
     const parent = path.dirname(dir)
     if (parent === dir) return
     dir = parent

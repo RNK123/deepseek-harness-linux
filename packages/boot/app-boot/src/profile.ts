@@ -318,9 +318,41 @@ function pointsInto(link: string, root: string): boolean {
   }
 }
 
+/** Pass-scoped caches for one profile/bundle resolution traversal. */
+interface TraversalCache {
+  manifests: Map<string, ProfileManifest>
+  realDirs: Map<string, string>
+  requires: Map<string, ReturnType<typeof createRequire>>
+  packageDirs: Map<string, string | undefined>
+}
+
+function createTraversalCache(): TraversalCache {
+  return {
+    manifests: new Map(),
+    realDirs: new Map(),
+    requires: new Map(),
+    packageDirs: new Map(),
+  }
+}
+
+function cachedRealModuleDirectory(dir: string, cache?: TraversalCache): string {
+  if (cache === undefined) return realModuleDirectory(dir)
+  const cached = cache.realDirs.get(dir)
+  if (cached !== undefined) return cached
+  const real = realModuleDirectory(dir)
+  cache.realDirs.set(dir, real)
+  return real
+}
+
 /** Read one package manifest while traversing a dependency graph. */
-function readPackageManifest(anchor: string): ProfileManifest {
-  return JSON.parse(readFileSync(anchor, 'utf8')) as ProfileManifest
+function readPackageManifest(anchor: string, cache?: TraversalCache): ProfileManifest {
+  if (cache !== undefined) {
+    const cached = cache.manifests.get(anchor)
+    if (cached !== undefined) return cached
+  }
+  const manifest = JSON.parse(readFileSync(anchor, 'utf8')) as ProfileManifest
+  cache?.manifests.set(anchor, manifest)
+  return manifest
 }
 
 /** Return dependency names that may be imported by a loader-visible plugin. */
@@ -338,9 +370,10 @@ function collectInstallationScopePackages(
   declarers: ReadonlyMap<string, string>
   versions: ReadonlyMap<string, string | undefined>
 } {
+  const cache = createTraversalCache()
   // Real declaring paths keep workspace symlinks under node_modules from disabling tsx path mappings.
-  const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor))
-  const appManifest = readPackageManifest(canonicalAnchor)
+  const canonicalAnchor = join(cachedRealModuleDirectory(dirname(installAnchor), cache), basename(installAnchor))
+  const appManifest = readPackageManifest(canonicalAnchor, cache)
   const links = new Map<string, string>()
   const declarers = new Map<string, string>()
   const versions = new Map<string, string | undefined>()
@@ -355,21 +388,22 @@ function collectInstallationScopePackages(
   // BFS over the resolvable dependency graph; the visited set is the link
   // map itself (first resolution wins, matching Node's own nearest-wins).
   const queue: { anchor: string; manifest: ProfileManifest }[] = [{ anchor: canonicalAnchor, manifest: appManifest }]
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+  for (let i = 0; i < queue.length; i++) {
+    const next = queue[i]!
     // Peer dependencies participate: Service Definition packages (dsh-subprocess,
     // dsh-compaction, ...) are peers of their implementations, never plain
     // dependencies, yet out-of-tree plugins import them directly.
     /* v8 ignore next -- a real app manifest always declares dependencies */
     for (const dep of profileDependencyNames(next.manifest)) {
       if (links.has(dep)) continue
-      const dir = packageDirFromAnchor(next.anchor, dep)
+      const dir = packageDirFromAnchor(next.anchor, dep, cache)
       // A declared-but-uninstalled dependency cannot be a loader-visible
       // plugin; skip it rather than fail the whole boot.
       if (dir === undefined) continue
-      const manifestPath = join(realModuleDirectory(dir), 'package.json')
+      const manifestPath = join(cachedRealModuleDirectory(dir, cache), 'package.json')
       let manifest: ProfileManifest
       try {
-        manifest = skippedBundles.has(dep) ? readProfileManifest('dsh', dir) : readPackageManifest(manifestPath)
+        manifest = skippedBundles.has(dep) ? readProfileManifest('dsh', dir) : readPackageManifest(manifestPath, cache)
       } catch (error) {
         if (!skippedBundles.has(dep)) throw error
         continue
@@ -578,11 +612,12 @@ function dependencyClosure(
   declarers?: Map<string, string>,
   versions?: Map<string, string | undefined>,
 ): Map<string, string> {
+  const cache = createTraversalCache()
   const links = new Map<string, string>()
   const visited = new Set(reserved)
   for (const anchor of anchors) {
-    const canonicalAnchor = join(realModuleDirectory(dirname(anchor)), basename(anchor))
-    const manifest = readPackageManifest(canonicalAnchor)
+    const canonicalAnchor = join(cachedRealModuleDirectory(dirname(anchor), cache), basename(anchor))
+    const manifest = readPackageManifest(canonicalAnchor, cache)
     /* v8 ignore next -- an installable package manifest always declares its name */
     if (manifest.name === undefined) continue
     if (!visited.has(manifest.name)) {
@@ -592,19 +627,20 @@ function dependencyClosure(
       versions?.set(manifest.name, manifest.version)
     }
     const queue: { anchor: string; manifest: ProfileManifest }[] = [{ anchor: canonicalAnchor, manifest }]
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (let i = 0; i < queue.length; i++) {
+      const next = queue[i]!
       // Service Provider packages commonly expose Service Definitions as peers.
       /* v8 ignore next -- an installable package manifest always declares dependencies or peers */
       for (const dep of profileDependencyNames(next.manifest)) {
         if (visited.has(dep)) continue
-        const dir = packageDirFromAnchor(next.anchor, dep)
+        const dir = packageDirFromAnchor(next.anchor, dep, cache)
         // A declared-but-uninstalled dependency cannot be loader-visible.
         if (dir === undefined) continue
         visited.add(dep)
         links.set(dep, dir)
         declarers?.set(dep, next.anchor)
-        const manifestPath = join(realModuleDirectory(dir), 'package.json')
-        const dependencyManifest = readPackageManifest(manifestPath)
+        const manifestPath = join(cachedRealModuleDirectory(dir, cache), 'package.json')
+        const dependencyManifest = readPackageManifest(manifestPath, cache)
         versions?.set(dep, dependencyManifest.version)
         queue.push({ anchor: manifestPath, manifest: dependencyManifest })
       }
@@ -716,13 +752,26 @@ function dropRetiredBundles(dir: string, manifest: ProfileManifest): ProfileMani
  * matches what the Loader would import from the same anchor, and
  * `existsSync` follows the symlinks pnpm's isolated layout uses.
  */
-function packageDirFromAnchor(anchor: string, packageName: string): string | undefined {
+function packageDirFromAnchor(anchor: string, packageName: string, cache?: TraversalCache): string | undefined {
+  const dirKey = cache !== undefined ? `${dirname(anchor)}\0${packageName}` : ''
+  if (cache !== undefined && cache.packageDirs.has(dirKey)) {
+    return cache.packageDirs.get(dirKey)
+  }
+  let req = cache?.requires.get(anchor)
+  if (req === undefined) {
+    req = createRequire(anchor)
+    cache?.requires.set(anchor, req)
+  }
   // resolve.paths returns null only for builtins, which no bundle name is.
   /* v8 ignore next */
-  for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
+  for (const searchPath of req.resolve.paths(packageName) ?? []) {
     const candidate = join(searchPath, packageName)
-    if (existsSync(join(candidate, 'package.json'))) return candidate
+    if (existsSync(join(candidate, 'package.json'))) {
+      cache?.packageDirs.set(dirKey, candidate)
+      return candidate
+    }
   }
+  cache?.packageDirs.set(dirKey, undefined)
   return undefined
 }
 
@@ -738,17 +787,24 @@ function packageDirFromAnchor(anchor: string, packageName: string): string | und
  * @param profileDir - the profile directory (second anchor).
  * @returns the bundle package's absolute directory.
  */
-export function resolveBundleDir(
+function resolveBundleDirWithCache(
   binName: string, packageName: string, installAnchor: string, profileDir: string,
+  cache?: TraversalCache,
 ): string {
   for (const anchor of [installAnchor, join(profileDir, 'package.json')]) {
-    const dir = packageDirFromAnchor(anchor, packageName)
+    const dir = packageDirFromAnchor(anchor, packageName, cache)
     if (dir !== undefined) return dir
   }
   throw new Error(
     `${binName}: cannot resolve profile bundle ${JSON.stringify(packageName)} from the dsh installation or ${profileDir}; `
     + `run 'dsh plugin --profile ${basename(profileDir)} install' if its dependency is not installed`,
   )
+}
+
+export function resolveBundleDir(
+  binName: string, packageName: string, installAnchor: string, profileDir: string,
+): string {
+  return resolveBundleDirWithCache(binName, packageName, installAnchor, profileDir)
 }
 
 /**
@@ -771,15 +827,16 @@ export function loadProfileDirectory(
   installAnchor: string,
   options: { userLayer?: boolean } = {},
 ): Profile {
+  const cache = createTraversalCache()
   const manifest = dropRetiredBundles(dir, migrateCuaBundle(dir, readProfileManifest(binName, dir),
-    () => resolveBundleDir(binName, '@deepseek-ai/dsh-web-app', installAnchor, dir)))
+    () => resolveBundleDirWithCache(binName, '@deepseek-ai/dsh-web-app', installAnchor, dir, cache)))
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []
   const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
   for (const packageName of bundles) {
     try {
-      const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
+      const packageDir = resolveBundleDirWithCache(binName, packageName, installAnchor, dir, cache)
       const bundleManifest = readProfileManifest(binName, packageDir)
       const bundle = bundleManifest.dsh?.bundle
       if (bundle === undefined) {

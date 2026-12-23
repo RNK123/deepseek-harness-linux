@@ -97,10 +97,19 @@ function preflight(
   const { exemptions, warnings } = readProfileCompatibility(profile.dir)
   for (const warning of warnings) process.stderr.write(`${warning}\n`)
   const includes = new Set<string>()
+  const manifestCache = new Map<string, object | undefined>()
+  const includeYamlCache = new Map<string, unknown>()
   /** Only a compatibility conflict denies a row; every other failure keeps the Loader's own diagnosis. */
   const denial = (row: EntryOptions, base: string): string | undefined => {
     try {
-      const manifest = manifestOf(ctx, row.name, base)
+      const cacheKey = `${row.name}\0${base}`
+      let manifest: object | undefined
+      if (manifestCache.has(cacheKey)) {
+        manifest = manifestCache.get(cacheKey)
+      } else {
+        manifest = manifestOf(ctx, row.name, base)
+        manifestCache.set(cacheKey, manifest)
+      }
       if (manifest === undefined) return undefined
       const issue = evaluatePluginCompatibility(manifest, exemptions)
       return issue === undefined || issue.exempted ? undefined : pluginCompatibilityWarning(issue)
@@ -151,10 +160,16 @@ function preflight(
     includes.add(filename)
     try {
       let data: unknown
-      try { data = parseEntryYaml(readFileSync(filename, 'utf8')) }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || config.initial === undefined) return undefined
-        data = config.initial
+      if (includeYamlCache.has(filename)) {
+        data = includeYamlCache.get(filename)
+      } else {
+        try {
+          data = parseEntryYaml(readFileSync(filename, 'utf8'))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || config.initial === undefined) return undefined
+          data = config.initial
+        }
+        includeYamlCache.set(filename, data)
       }
       if (!Array.isArray(data)) return undefined
       const children = applyEntryPatches(data as EntryOptions[], structuredClone(config.patches), patchWarning(ctx)).data

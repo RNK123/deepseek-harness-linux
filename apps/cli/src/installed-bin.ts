@@ -4,6 +4,7 @@
  * @module @deepseek-ai/dsh/installed-bin
  */
 import { realpathSync } from 'node:fs'
+import module from 'node:module'
 import { pathToFileURL } from 'node:url'
 import type { RunCliOptions } from './bin.ts'
 
@@ -13,6 +14,9 @@ import type { RunCliOptions } from './bin.ts'
  * @returns Settlement of the selected command.
  */
 export async function runCli(options?: RunCliOptions): Promise<void> {
+  // Enable Node's built-in compile cache before loading the CLI runtime graph;
+  // respects NODE_COMPILE_CACHE / NODE_DISABLE_COMPILE_CACHE and never throws on read-only homes.
+  module.enableCompileCache?.()
   const cli = await import('./bin.ts')
   await cli.runCli(options)
 }
