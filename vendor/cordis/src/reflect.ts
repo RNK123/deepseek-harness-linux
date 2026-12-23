@@ -282,7 +282,8 @@ export class ReflectService {
    * @returns the service value, or `undefined` when not (yet) provided.
    */
   get(name: string, strict = true) {
-    return getTraceable(this.ctx, this._getImpl(name, strict)?.value)
+    const impl = this._getImpl(name, strict)
+    return impl ? getTraceable(this.ctx, impl.value) : undefined
   }
 
   _getImpl(name: string, strict = true) {

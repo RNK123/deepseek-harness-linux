@@ -1,5 +1,6 @@
 /** Launcher-owned profile locations and composition inputs. */
 import { join } from 'node:path'
+import { clonePlain } from './clone-plain.ts'
 import { composeEntries, loadProfileDirectory, PROFILE_PATCH_FILENAME, type Profile } from './profile.ts'
 import { loadOptionalPatches, loadOverlayPatches } from './index.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -95,7 +96,7 @@ function telemetrySelection(binName: string, raw: string | undefined, warn?: (me
 export function readProfilePatches(
   binName: string, context: ProfileContext, initialProfile?: Profile, warn?: (message: string) => void,
 ): PatchOptions[] {
-  const patches = structuredClone([
+  const patches = clonePlain([
     ...readBundlePatches(binName, context, initialProfile),
     ...(initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []),
     ...(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
