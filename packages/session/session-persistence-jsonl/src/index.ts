@@ -1984,12 +1984,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
       entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd')))
     if (legacy !== undefined) throw this.legacyLayout(join(project, legacy.name))
     const dirs: string[] = []
+    const residuePaths: string[] = []
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const path = join(project, entry.name)
       // Residue of an interrupted or in-flight deletion is removed, never listed.
-      if (isDeletionResidue(entry.name)) await this.removeResidue(path)
+      if (isDeletionResidue(entry.name)) residuePaths.push(path)
       else dirs.push(path)
+    }
+    if (residuePaths.length > 0) {
+      await settleLimited(this.listLimit, residuePaths, path => this.removeResidue(path))
     }
     return dirs
   }
