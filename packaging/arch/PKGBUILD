@@ -2,9 +2,9 @@
 # CachyOS / Arch Linux PKGBUILD — build with: makepkg -si
 # Update: refreshed automatically on release, or bump pkgver/_version and run `updpkgsums`.
 pkgname=deepseek-harness-bin
-pkgver=0.3.0rc4
-pkgrel=8
-_version=0.3.0-rc.4
+pkgver=0.4.0alpha1
+pkgrel=1
+_version=0.4.0-alpha.1
 _tag=v${_version}
 pkgdesc="DeepSeek Harness desktop app for CachyOS (AppImage)"
 arch=('x86_64')
@@ -21,7 +21,7 @@ source=(
 )
 sha256sums=(
   'b00f92a591e7af73d54ed911ca5579e2dcf1dd8a0247315706d4e2b2d56b6eb4'
-  '7df83bd927065f75df82f510907b7b79dceafe1bc9cddde8979578f358c4280b'
+  'd49143d8b5de724085205561275fbabecccdb93d050a3b7151cde895ef9dabe7'
 )
 
 package() {
