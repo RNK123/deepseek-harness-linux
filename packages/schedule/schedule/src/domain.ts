@@ -4,7 +4,19 @@
  */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { Temporal } from '@js-temporal/polyfill'
+import { createRequire } from 'node:module'
+import type { Temporal } from '@js-temporal/polyfill'
+
+const require = createRequire(import.meta.url)
+
+let cachedTemporal: typeof Temporal | undefined
+
+function getTemporal(): typeof Temporal {
+  if (cachedTemporal === undefined) {
+    cachedTemporal = (require('@js-temporal/polyfill') as { Temporal: typeof Temporal }).Temporal
+  }
+  return cachedTemporal
+}
 import {
   Cron,
   RRule,
@@ -431,7 +443,7 @@ function localClockTime(value: string, selector: string): Temporal.PlainTime {
       `${selector}.time must use HH:mm:ss with optional 1-3 fractional digits, without leap seconds or 24:00.`,
     )
   }
-  return Temporal.PlainTime.from(value)
+  return getTemporal().PlainTime.from(value)
 }
 
 /** Parse strictly before Temporal can constrain or coerce the supplied time. */
@@ -657,7 +669,7 @@ export function resolveEveryOccurrence(
 
 /** Project an explicit instant into a calendar date in the rule's zone. */
 function localDate(epoch: number, timeZone: string): Temporal.PlainDate {
-  return Temporal.Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).toPlainDate()
+  return getTemporal().Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).toPlainDate()
 }
 
 /** Recognize one of the rule's explicit ISO weekdays on a local calendar date. */
@@ -682,10 +694,10 @@ function nextMatchingTarget(
 ): string | undefined {
   let date = localDate(now, timeZone)
   const lastDate = localDate(MAX_FOUR_DIGIT_YEAR_MS, 'UTC').add({ days: 1 })
-  if (afterDate !== undefined && Temporal.PlainDate.compare(date, afterDate) <= 0) {
+  if (afterDate !== undefined && getTemporal().PlainDate.compare(date, afterDate) <= 0) {
     date = afterDate.add({ days: 1 })
   }
-  for (; Temporal.PlainDate.compare(date, lastDate) <= 0; date = date.add({ days: 1 })) {
+  for (; getTemporal().PlainDate.compare(date, lastDate) <= 0; date = date.add({ days: 1 })) {
     if (!matches(date)) continue
     const target = resolveLocalInstant(date.toPlainDateTime(time), timeZone)
     if (target === undefined) continue
@@ -1315,6 +1327,6 @@ export function decodeRRuleScheduleRecord(value: unknown): RRuleScheduleRecord {
 export function formatScheduleLocalTime(record: ScheduleRecord, instant: string): string {
   const timeZone = record.kind === 'rrule' ? readRecurrence(RRule.parse(record.rrule)).timeZone
     : 'timeZone' in record ? record.timeZone : 'UTC'
-  return Temporal.Instant.from(instant).toZonedDateTimeISO(timeZone)
+  return getTemporal().Instant.from(instant).toZonedDateTimeISO(timeZone)
     .toString({ timeZoneName: 'never', smallestUnit: 'second' })
 }

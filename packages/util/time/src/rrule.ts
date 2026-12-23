@@ -1,5 +1,6 @@
 /** Bounded RFC 5545 recurrence over UTC or explicit local wall time. */
-import { Temporal } from '@js-temporal/polyfill'
+import type { Temporal } from '@js-temporal/polyfill'
+import { getTemporal } from './temporal.ts'
 import rrulePackage from 'rrule'
 import { MAX_FOUR_DIGIT_YEAR_MS, canonicalizeTimeZone, isFourDigitYearInstant, resolveLocalInstant } from './instant.ts'
 import { RecurrenceInputError, parseRecurrence, recurrenceDecision } from './recurrence.ts'
@@ -141,7 +142,7 @@ function basicTime(field: string, text: string): number {
   const message = `${field} must be a real calendar date and time in years 0100 through 9999.`
   if (year < MIN_RRULE_YEAR) throw new RecurrenceInputError('syntax', message)
   try {
-    Temporal.PlainDateTime.from({ year, month, day, hour, minute, second }, { overflow: 'reject' })
+    getTemporal().PlainDateTime.from({ year, month, day, hour, minute, second }, { overflow: 'reject' })
   } catch (error: unknown) {
     throw new RecurrenceInputError('syntax', message, { cause: error })
   }
@@ -455,12 +456,12 @@ function prepareRRule(value: string, rejectIneffectiveSetPositions: boolean): Pr
 
 /** Express an actual instant as UTC-shaped wall time in a zone. */
 function wallOf(epoch: number, timeZone: string): number {
-  return epoch + Temporal.Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).offsetNanoseconds / 1_000_000
+  return epoch + getTemporal().Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO(timeZone).offsetNanoseconds / 1_000_000
 }
 
 /** Resolve a UTC-shaped wall time to its earlier actual instant, or undefined inside a forward transition. */
 function instantOf(date: Date, timeZone: string): number | undefined {
-  return resolveLocalInstant(new Temporal.PlainDateTime(
+  return resolveLocalInstant(new (getTemporal().PlainDateTime)(
     date.getUTCFullYear(),
     date.getUTCMonth() + 1,
     date.getUTCDate(),

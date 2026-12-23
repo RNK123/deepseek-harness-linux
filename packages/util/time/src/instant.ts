@@ -5,7 +5,8 @@
  * @module @deepseek-ai/dsh-util-time
  */
 
-import { Temporal } from '@js-temporal/polyfill'
+import type { Temporal } from '@js-temporal/polyfill'
+import { getTemporal } from './temporal.ts'
 
 /** Inclusive lower epoch-millisecond bound of a four-digit-year RFC 3339 UTC instant. */
 export const MIN_FOUR_DIGIT_YEAR_MS = Date.parse('0001-01-01T00:00:00.000Z')
@@ -128,7 +129,7 @@ function inFourDigitYearRange(epoch: number): boolean {
  */
 function plainDateTime(time: LocalCalendarTime): Temporal.PlainDateTime | undefined {
   try {
-    return Temporal.PlainDateTime.from(time, { overflow: 'reject' })
+    return getTemporal().PlainDateTime.from(time, { overflow: 'reject' })
   } catch (error: unknown) {
     /* v8 ignore next -- a rejected overflow answers a RangeError, so the false path is unreachable. */
     if (error instanceof RangeError) return undefined
@@ -297,9 +298,9 @@ export function resolveLocalInstant(
   timeZone: string,
 ): number | undefined {
   // A caller walking candidate dates already holds an instance, and `from` copies it.
-  const local = time instanceof Temporal.PlainDateTime
+  const local = time instanceof getTemporal().PlainDateTime
     ? time
-    : Temporal.PlainDateTime.from(time, { overflow: 'reject' })
+    : getTemporal().PlainDateTime.from(time, { overflow: 'reject' })
   const zoned = local.toZonedDateTime(timeZone, { disambiguation: 'earlier' })
   return zoned.toPlainDateTime().equals(local) ? zoned.epochMilliseconds : undefined
 }
