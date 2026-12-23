@@ -6,6 +6,7 @@
  * @module @deepseek-ai/dsh-storage-json/src/per-record-unit
  */
 
+import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Dirent } from 'node:fs'
@@ -165,6 +166,83 @@ async function loadTableRecords(records: Map<string, unknown>, versions: readonl
   }
 }
 
+/**
+ * Read one declared table's record documents and pass each parsed record to
+ * `visit` without retaining all parsed objects in memory.
+ */
+async function loadTableRecordsLazy(
+  table: string,
+  keys: Set<string>,
+  versions: readonly number[],
+  dir: string,
+  visit: (table: string, key: string, value: unknown) => Promise<boolean>,
+): Promise<void> {
+  const files = await readdir(dir, { withFileTypes: true })
+  await mapBounded(files, async (file) => {
+    if (!file.name.endsWith('.json')) return
+    const key = file.name.slice(0, -'.json'.length)
+    if (!SAFE_KEY_RE.test(key)) return
+    const record = await readRecord(join(dir, file.name), versions)
+    if (record === undefined) return
+    if (await visit(table, key, record)) keys.add(key)
+  })
+}
+
+/**
+ * Stream every record document under the unit directory through `visit`,
+ * retaining only the accepted key set per declared table.
+ */
+async function loadPerRecordLazy(
+  descriptor: KvUnitDescriptor,
+  dir: string,
+  versions: readonly number[],
+  visit: (table: string, key: string, value: unknown) => Promise<boolean>,
+): Promise<{ tables: Record<string, Set<string>>; global: unknown }> {
+  const tables: Record<string, Set<string>> = {}
+  for (const table of descriptor.tables) tables[table] = new Set<string>()
+  let globalValue: unknown = null
+  let entries: Dirent[] | undefined
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const hasNewState = entries === undefined
+    ? false
+    : (await Promise.all(entries.map(async (entry) => {
+      if (entry.isDirectory()) {
+        const keys = tables[entry.name]
+        if (keys !== undefined) {
+          await loadTableRecordsLazy(entry.name, keys, versions, join(dir, entry.name), visit)
+          return true
+        }
+      }
+      if (entry.name === 'global.json' && descriptor.hasGlobal) {
+        const global = await readRecord(join(dir, entry.name), versions)
+        if (global !== undefined) globalValue = global
+        return true
+      }
+      return false
+    }))).some(Boolean)
+  if (!hasNewState) {
+    const state: UnitState = {
+      version: descriptor.version,
+      global: null,
+      tables: new Map(descriptor.tables.map(table => [table, new Map<string, unknown>()])),
+    }
+    await bootstrapLegacyUnit(descriptor, dir, state)
+    globalValue = state.global
+    for (const [table, records] of state.tables) {
+      const keys = tables[table]
+      if (keys === undefined) continue
+      for (const [key, value] of records) {
+        if (await visit(table, key, value)) keys.add(key)
+      }
+    }
+  }
+  return { tables, global: globalValue }
+}
+
 /** Read one record document; a foreign (unreadable or stale) one reads as absent. */
 async function readRecord(path: string, versions: readonly number[]): Promise<unknown> {
   try {
@@ -187,11 +265,46 @@ export class PerRecordJsonUnit implements KvUnit {
   /** In-flight durable writes; close() drains them before releasing the unit. */
   private readonly inFlight = new Set<Promise<void>>()
 
+  /** Accepted unit version stamps (current plus compatible versions). */
+  private readonly versions: readonly number[]
+
   constructor(
     private readonly descriptor: KvUnitDescriptor,
     private readonly dir: string,
     private readonly onClose: () => void,
-  ) {}
+  ) {
+    this.versions = acceptedStamps(descriptor)
+  }
+
+  /**
+   * Stream all records through `visit` without retaining all parsed objects in
+   * memory. Returns only accepted key sets per declared table and the global.
+   * @param visit - Validation callback; return `true` to keep the key or `false` to skip it.
+   * @returns Accepted keys per declared table and the stored global value.
+   */
+  async loadLazy(
+    visit: (table: string, key: string, value: unknown) => Promise<boolean>,
+  ): Promise<{ tables: Record<string, Set<string>>; global: unknown }> {
+    this.assertOpen()
+    return await loadPerRecordLazy(this.descriptor, this.dir, this.versions, visit)
+  }
+
+  /**
+   * Synchronously read one record document from disk. A missing, malformed, or
+   * incompatible document returns `undefined`.
+   * @param table - Declared table name.
+   * @param key - Record key.
+   * @returns The parsed record value, or `undefined` when absent or foreign.
+   */
+  readRecordSync(table: string, key: string): unknown {
+    this.assertOpen()
+    assertSafeKey(this.descriptor.name, key)
+    try {
+      return parseRecord(readFileSync(join(this.tableDir(table), `${key}.json`), 'utf8'), this.versions)
+    } catch {
+      return undefined
+    }
+  }
 
   /** Re-read the tree: the directory is the authoritative state. */
   async loadAll(): Promise<{ tables: Record<string, Record<string, unknown>>; global: unknown }> {

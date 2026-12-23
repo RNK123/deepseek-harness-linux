@@ -145,6 +145,85 @@ interface TableHost {
 
 const noop = () => {}
 
+/** Backing store for one domain table's records (in-memory Map or lazy disk-backed LRU). */
+export interface RecordMap {
+  get(key: string): unknown
+  has(key: string): boolean
+  set(key: string, value: unknown): void
+  delete(key: string): boolean
+  entries(): IterableIterator<[string, unknown]>
+  keys(): IterableIterator<string>
+  readonly size: number
+}
+
+const MAX_LAZY_LRU_ENTRIES = 64
+
+/**
+ * Lazy record map that keeps only the validated key set and a small bounded
+ * LRU cache of parsed values, reading evicted records synchronously on demand.
+ */
+export class LazyRecordMap implements RecordMap {
+  private readonly lru = new Map<string, unknown>()
+
+  constructor(
+    private readonly keySet: Set<string>,
+    private readonly read: (key: string) => unknown,
+  ) {}
+
+  get(key: string): unknown {
+    if (this.lru.has(key)) {
+      const cached = this.lru.get(key)
+      this.lru.delete(key)
+      this.lru.set(key, cached)
+      return cached
+    }
+    if (!this.keySet.has(key)) return undefined
+    const value = this.read(key)
+    if (value === undefined) return undefined
+    this.cache(key, value)
+    return value
+  }
+
+  has(key: string): boolean {
+    return this.keySet.has(key)
+  }
+
+  set(key: string, value: unknown): void {
+    this.keySet.add(key)
+    this.cache(key, value)
+  }
+
+  delete(key: string): boolean {
+    this.lru.delete(key)
+    return this.keySet.delete(key)
+  }
+
+  *entries(): IterableIterator<[string, unknown]> {
+    for (const key of this.keySet) {
+      const value = this.get(key)
+      if (value !== undefined) yield [key, value]
+    }
+  }
+
+  keys(): IterableIterator<string> {
+    return this.keySet.values()
+  }
+
+  get size(): number {
+    return this.keySet.size
+  }
+
+  private cache(key: string, value: unknown): void {
+    if (this.lru.has(key)) {
+      this.lru.delete(key)
+    } else if (this.lru.size >= MAX_LAZY_LRU_ENTRIES) {
+      const oldest = this.lru.keys().next()
+      if (!oldest.done) this.lru.delete(oldest.value)
+    }
+    this.lru.set(key, value)
+  }
+}
+
 /**
  * The single domain implementation behind the {@link Domain} interface. The
  * facility constructs it from a validated `loadAll` snapshot and erases it to
@@ -184,7 +263,7 @@ export class DomainImpl {
     private readonly ctx: Context,
     spec: DomainSpec,
     private readonly unit: KvUnit,
-    records: Map<string, Map<string, unknown>>,
+    records: Map<string, RecordMap>,
     globalValue: unknown,
     private readonly onClosed: () => void,
   ) {
@@ -313,7 +392,7 @@ class KvTableImpl<K extends string, V> implements KvTable<K, V> {
   constructor(
     private readonly host: TableHost,
     private readonly tableName: string,
-    private readonly records: Map<string, unknown>,
+    private readonly records: RecordMap,
   ) {}
 
   get(key: K): V | undefined {
