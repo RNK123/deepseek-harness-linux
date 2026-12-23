@@ -402,8 +402,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return loading
   }
 
-  const qualifies = (entryName: string): boolean => {
+  const activeEntryNames = (): Set<string> => {
+    const names = new Set<string>()
+    for (const entry of ctx.loader.entries()) {
+      if (entry.fiber !== undefined && !entry.disabled) names.add(entry.options.name)
+    }
+    return names
+  }
+
+  const qualifies = (entryName: string, activeNames?: ReadonlySet<string>): boolean => {
     if (configured.has(entryName)) return true
+    if (activeNames !== undefined) return activeNames.has(entryName)
     for (const entry of ctx.loader.entries()) {
       if (entry.options.name === entryName && entry.fiber !== undefined && !entry.disabled) return true
     }
@@ -411,8 +420,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
 
   /** Reconcile one entry name against the live loader entries; a mount returns its async task. */
-  const processOne = (entryName: string): Promise<void> | undefined => {
-    if (!qualifies(entryName)) {
+  const processOne = (entryName: string, activeNames?: ReadonlySet<string>): Promise<void> | undefined => {
+    if (!qualifies(entryName, activeNames)) {
       const dispose = registered.get(entryName)
       if (dispose !== undefined) {
         registered.delete(entryName)
@@ -437,10 +446,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   const flush = (onError: (error: Error) => void): Promise<void>[] => {
     const tasks: Promise<void>[] = []
-    for (const entryName of [...dirty]) {
+    const batch = [...dirty]
+    if (batch.length === 0) return tasks
+    const activeNames = batch.length > 1 ? activeEntryNames() : undefined
+    for (const entryName of batch) {
       dirty.delete(entryName)
       try {
-        const task = processOne(entryName)
+        const task = processOne(entryName, activeNames)
         if (task !== undefined) tasks.push(task.catch((error: unknown) => { onError(toError(error)) }))
       } catch (error) {
         // Steady state: one broken package must not poison the others; the
