@@ -18,19 +18,36 @@ import { ContactConfig, CONTACT_CONFIG_GLOBAL } from '../contact-config.ts'
 import { contactUrl } from './contact-url.ts'
 import { authorizeUrlWithTheme } from './authorize-url.ts'
 import { BrowserLogin } from './browser-login.ts'
-import { AccountOnboarding } from './AccountOnboarding.tsx'
+import { Suspense, createElement, lazy, type ComponentProps } from 'react'
+import type { AccountOnboarding as AccountOnboardingType } from './AccountOnboarding.tsx'
 import { AccountPlatformHost, type AccountPlatformHostInjected } from './AccountPlatformHost.tsx'
 import { AccountMenu } from './AccountMenu.tsx'
 import { AccountNotices } from './AccountNotices.tsx'
 import { createPlatformPages, type PlatformPages } from './platform-pages.ts'
-import { AccountSection, type AccountSnapshot, type AccountSectionInjected } from './AccountSection.tsx'
+import type { AccountSection as AccountSectionType, AccountSnapshot, AccountSectionInjected } from './AccountSection.tsx'
 import { accountClientMetadata } from './client-metadata.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type AccountKey } from './locales.ts'
 import { AccountQuotaNotice, type AccountQuotaNoticeInjected } from './AccountQuotaNotice.tsx'
 import { HeroGreeting, type HeroGreetingInjected } from './HeroGreeting.tsx'
 import { DESKTOP_ONBOARDING_NAMESPACE, type OnboardingSettings } from '../onboarding-settings.ts'
 import { DesktopOnboardingController } from './onboarding-state.ts'
-import { DesktopOnboardingEntry, type DesktopOnboardingInjected } from './DesktopOnboardingEntry.tsx'
+import type { DesktopOnboardingEntry as DesktopOnboardingEntryType, DesktopOnboardingInjected } from './DesktopOnboardingEntry.tsx'
+
+const LazyAccountOnboarding = lazy(() => import('./AccountOnboarding.tsx').then(m => ({ default: m.AccountOnboarding })))
+const LazyAccountSection = lazy(() => import('./AccountSection.tsx').then(m => ({ default: m.AccountSection })))
+const LazyDesktopOnboardingEntry = lazy(() => import('./DesktopOnboardingEntry.tsx').then(m => ({ default: m.DesktopOnboardingEntry })))
+
+function AccountOnboarding(props: ComponentProps<typeof AccountOnboardingType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyAccountOnboarding, props))
+}
+
+function AccountSection(props: ComponentProps<typeof AccountSectionType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyAccountSection, props))
+}
+
+function DesktopOnboardingEntry(props: ComponentProps<typeof DesktopOnboardingEntryType>) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyDesktopOnboardingEntry, props))
+}
 import { readOnboardingApiKeyPresence } from './onboarding-credentials.ts'
 import { refreshAfterReturn } from './account-refresh.ts'
 import { AccountAvatarLoader } from './account-avatar.ts'
