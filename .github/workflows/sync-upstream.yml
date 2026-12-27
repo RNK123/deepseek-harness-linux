@@ -147,8 +147,26 @@ jobs:
           current="${{ steps.compare.outputs.current }}"
           tag="v$current"
           tag_commit="$(git rev-parse -q --verify "$tag^{commit}" || true)"
+          release_ready() {
+            local release_json
+            release_json="$(gh release view "$tag" --repo "$GH_REPO" --json isDraft,assets 2>/dev/null)" || return 1
+            node -e '
+              const release = JSON.parse(process.argv[1]);
+              if (release.isDraft) process.exit(1);
+              const names = release.assets.map(asset => asset.name);
+              for (const required of process.argv.slice(2)) {
+                const matched = required.startsWith("*")
+                  ? names.some(name => name.endsWith(required.slice(1)))
+                  : names.includes(required);
+                if (!matched) process.exit(1);
+              }
+            ' "$release_json" \
+              '*.AppImage' '*.pkg.tar.zst' \
+              deepseek-harness.db deepseek-harness.files \
+              stable-linux.yml SHA256SUMS.txt
+          }
           if [ -n "$tag_commit" ] && [ "$tag_commit" = "$(git rev-parse HEAD)" ]; then
-            if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            if release_ready; then
               echo "release $tag is current"
               exit 0
             fi
@@ -157,7 +175,7 @@ jobs:
               echo "linux-desktop.yml is already queued or running for $tag ($tag_commit)"
               exit 0
             fi
-            echo "release $tag is missing; dispatching linux-desktop.yml"
+            echo "release $tag is missing or incomplete; dispatching linux-desktop.yml"
             gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "$tag"
             exit 0
           fi
@@ -172,85 +190,168 @@ jobs:
           git push -f origin "$tag"
           [ -n "$PAT_PUSH" ] || gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "$tag"
 
-      - name: Rebase Linux commits onto the new upstream release
+      - name: Merge the new upstream release into the fork
+        id: merge
         if: steps.compare.outputs.needed == 'true'
+        env:
+          TARGET_TAG: ${{ steps.upstream.outputs.tag }}
+          TARGET_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
-          target="${{ steps.upstream.outputs.tag }}"
+          set -euo pipefail
+          base_master="$(git rev-parse HEAD)"
+          echo "base_master=$base_master" >> "$GITHUB_OUTPUT"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git 2>/dev/null \
+            || git remote set-url upstream https://github.com/deepseek-ai/deepseek-harness.git
           git fetch --tags --force upstream
-          target_commit="$(git rev-parse "$target^{commit}")"
-          old_base_tag="$(git describe --tags --abbrev=0 --match 'dsh-v*' master)"
-          old_base="$(git rev-parse "$old_base_tag^{commit}")"
+          target_commit="$(git rev-parse "$TARGET_TAG^{commit}")"
 
-          # A conflicting rebase can be resolved manually on branch sync/resolved-<tag>.
-          resolved="sync/resolved-$target"
+          # A genuine source conflict can be resolved once locally on branch sync/resolved-<tag>.
+          resolved="sync/resolved-$TARGET_TAG"
           if git fetch origin "refs/heads/$resolved:refs/remotes/origin/$resolved" 2>/dev/null; then
             r="origin/$resolved"
             git merge-base --is-ancestor "$target_commit" "$r" \
-              || { echo "::error::$resolved is not based on $target"; exit 1; }
-            echo "using hand-resolved branch $resolved ($(git rev-parse --short "$r"))"
-            git checkout --no-track -B master "$r"
+              || { echo "::error::$resolved is not based on $TARGET_TAG"; exit 1; }
+            if git merge-base --is-ancestor "$base_master" "$r"; then
+              echo "using hand-resolved branch $resolved ($(git rev-parse --short "$r"))"
+              git checkout --no-track -B master "$r"
+            else
+              common="$(git merge-base "$base_master" "$r")"
+              moved_files="$(git diff --name-only "$common..$base_master")"
+              only_bot_files=true
+              while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                case "$f" in
+                  packaging/arch/PKGBUILD|.github/keepalive) ;;
+                  *) only_bot_files=false ;;
+                esac
+              done <<< "$moved_files"
+              if [ "$only_bot_files" = "true" ]; then
+                echo "using hand-resolved branch $resolved and carrying forward latest PKGBUILD/keepalive"
+                git checkout --no-track -B master "$r"
+                git merge --no-ff --no-commit "$base_master" || true
+                for bot_file in packaging/arch/PKGBUILD .github/keepalive; do
+                  if git cat-file -e "$base_master:$bot_file" 2>/dev/null; then
+                    git checkout "$base_master" -- "$bot_file"
+                    git add -- "$bot_file"
+                  fi
+                done
+                git commit -m "chore(sync): carry forward latest PKGBUILD/keepalive onto $resolved"
+              else
+                echo "::error::$resolved does not contain origin/master ($base_master); merge origin/master into $resolved or recreate it with: node scripts/sync-upstream.mjs --fetch --target $TARGET_TAG"
+                exit 1
+              fi
+            fi
+            node scripts/sync-upstream.mjs \
+              --target "$TARGET_TAG" \
+              --version "$TARGET_VERSION" \
+              --check-resolved \
+              --commit \
+              --summary-file "$GITHUB_STEP_SUMMARY"
+            echo "used_resolved=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          echo "rebasing commits after $old_base_tag ($old_base) onto $target ($target_commit)"
-          is_pruned_path() {
-            case "$1" in
-              .github/workflows/linux-desktop.yml|.github/workflows/sync-upstream.yml) return 1 ;;
-              .github/workflows/*.yml|.gitlab-ci.yml|.github/pull_request_template.md) return 0 ;;
-              .github/issue-management/*|.github/preview-sizing/*|.github/review-ownership/*|.github/stale-pull-requests/*) return 0 ;;
-              README.zh.md|CONTRIBUTING.zh.md) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
+          echo "used_resolved=false" >> "$GITHUB_OUTPUT"
+          node scripts/sync-upstream.mjs \
+            --target "$TARGET_TAG" \
+            --version "$TARGET_VERSION" \
+            --commit \
+            --summary-file "$GITHUB_STEP_SUMMARY"
 
-          if ! git rebase --onto "$target_commit" "$old_base" master; then
-            while [ -d .git/rebase-merge ] || [ -d .git/rebase-apply ]; do
-              unmerged="$(git diff --name-only --diff-filter=U)"
-              [ -n "$unmerged" ] || exit 1
-              while IFS= read -r file; do
-                if is_pruned_path "$file"; then
-                  git rm -f -- "$file"
-                else
-                  echo "::error::conflict on non-pruned file during rebase: $file"
-                  exit 1
-                fi
-              done <<< "$unmerged"
-              if git diff --cached --quiet; then
-                GIT_EDITOR=true git rebase --skip || true
-              else
-                GIT_EDITOR=true git rebase --continue || true
-              fi
-            done
-          fi
-
-          # Prune any newly added upstream workflows so only our two workflows stay active.
-          find .github/workflows -maxdepth 1 -type f -name '*.yml' \
-            ! -name 'linux-desktop.yml' ! -name 'sync-upstream.yml' -delete
-          if ! git diff --quiet -- .github/workflows; then
-            git add -A .github/workflows
-            git commit -m "chore(ci): prune newly added upstream workflows"
-          fi
-
-      - name: Verify the rebased tree
+      - name: Verify the merged tree
         if: steps.compare.outputs.needed == 'true'
         run: |
+          set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm run typecheck
+          pnpm run verify-cordis-config
           pnpm run test:linux
+          fork_specs=(scripts/sync-upstream.spec.ts)
+          for spec in \
+            apps/desktop-host/tests/shutdown.spec.ts \
+            apps/web/tests/vite-title.spec.ts \
+            scripts/cordis-loader-initializer.spec.ts \
+            packages/session/session-persistence-jsonl/tests/jsonl.spec.ts \
+            packages/session/session-persistence-jsonl/tests/zstd.spec.ts \
+            packages/terminal/terminal-bash/tests/session-buffer.spec.ts \
+            packages/host/frontend-static/tests/frontend-static.spec.ts \
+            packages/client/ui-primitives/tests/lazy-markdown-chunks.client.spec.tsx; do
+            [ -f "$spec" ] && fork_specs+=("$spec")
+          done
+          pnpm exec vitest run "${fork_specs[@]}"
 
       - name: Push and start the release
         if: steps.compare.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ steps.upstream.outputs.tag }}
+          TARGET_VERSION: ${{ steps.upstream.outputs.version }}
         run: |
-          version="${{ steps.upstream.outputs.version }}"
-          git push --force-with-lease origin master
-          git tag -f "v$version" HEAD
-          git push -f origin "v$version"
-          [ -n "$PAT_PUSH" ] || gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "v$version"
+          set -euo pipefail
+          git fetch origin master
+          latest_master="$(git rev-parse origin/master)"
+          base_master="${{ steps.merge.outputs.base_master }}"
+          if [ "$latest_master" != "$base_master" ]; then
+            moved_files="$(git diff --name-only "$base_master..$latest_master")"
+            only_bot_files=true
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                packaging/arch/PKGBUILD|.github/keepalive) ;;
+                *) only_bot_files=false ;;
+              esac
+            done <<< "$moved_files"
+            if [ "$only_bot_files" = "true" ] && [ "${{ steps.merge.outputs.used_resolved }}" != "true" ]; then
+              echo "origin/master advanced on PKGBUILD/keepalive during verification; re-merging on latest origin/master"
+              git reset --hard "$latest_master"
+              node scripts/sync-upstream.mjs --target "$TARGET_TAG" --version "$TARGET_VERSION" --commit
+            else
+              echo "::error::origin/master moved during verification ($base_master -> $latest_master); rerun sync-upstream.yml"
+              exit 1
+            fi
+          fi
+          git push origin master
+          git tag -f "v$TARGET_VERSION" HEAD
+          git push -f origin "v$TARGET_VERSION"
+          if [ "${{ steps.merge.outputs.used_resolved }}" = "true" ]; then
+            git push origin --delete "sync/resolved-$TARGET_TAG" \
+              || echo "::warning::could not delete temporary branch sync/resolved-$TARGET_TAG"
+          fi
+          [ -n "$PAT_PUSH" ] || gh workflow run linux-desktop.yml --repo "$GH_REPO" --ref "v$TARGET_VERSION"
+
+      - name: Close the upstream-sync issue
+        if: success() && steps.compare.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          has_issues="$(gh api "repos/$GH_REPO" --jq '.has_issues' 2>/dev/null || echo false)"
+          [ "$has_issues" = "true" ] || exit 0
+          existing="$(gh issue list --repo "$GH_REPO" --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --repo "$GH_REPO" \
+              --comment "Upstream sync to ${{ steps.upstream.outputs.tag }} succeeded: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              || echo "::warning::could not close issue #$existing"
+          fi
+
+      - name: Enforce the fork workflow allowlist
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/workflows?per_page=100" --jq '.workflows[] | [.id, .path, .state] | @tsv' |
+          while IFS=$'\t' read -r id path state; do
+            [ "$state" = "active" ] || continue
+            case "$path" in
+              .github/workflows/linux-desktop.yml|.github/workflows/sync-upstream.yml|dynamic/*) ;;
+              *)
+                gh api -X PUT "repos/$GH_REPO/actions/workflows/$id/disable" >/dev/null
+                echo "disabled upstream workflow $path"
+                ;;
+            esac
+          done
 
       - name: Keep scheduled workflows enabled
         if: steps.compare.outputs.needed != 'true'
@@ -270,12 +371,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          target="${{ steps.upstream.outputs.tag || 'the current release' }}"
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          {
+            echo "### Blocked upstream sync"
+            echo ""
+            echo "- Target: \`$target\`"
+            echo "- Run: $run_url"
+          } >> "$GITHUB_STEP_SUMMARY"
+          has_issues="$(gh api "repos/$GH_REPO" --jq '.has_issues' 2>/dev/null || echo false)"
+          if [ "$has_issues" != "true" ]; then
+            echo "GitHub Issues are disabled on $GH_REPO; wrote diagnostics to the job summary instead."
+            exit 0
+          fi
           gh label create upstream-sync --repo "$GH_REPO" --color FBCA04 --description "Upstream sync blocked" 2>/dev/null || true
-          body="Upstream sync failed for ${{ steps.upstream.outputs.tag || 'the current release' }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body="Upstream sync failed for $target. Run: $run_url"
           existing="$(gh issue list --repo "$GH_REPO" --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GH_REPO" --body "$body" || echo "::warning::could not comment on issue #$existing"
           else
-            gh issue create --repo "$GH_REPO" --title "Upstream sync blocked: ${{ steps.upstream.outputs.tag || 'unknown' }}" --label upstream-sync --body "$body" \
-              || echo "::warning::could not open upstream-sync issue (are Issues enabled on $GH_REPO?)"
+            gh issue create --repo "$GH_REPO" --title "Upstream sync blocked: $target" --label upstream-sync --body "$body" \
+              || echo "::warning::could not open upstream-sync issue"
           fi

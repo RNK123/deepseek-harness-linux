@@ -12,22 +12,52 @@ This repository is a downstream CachyOS and AppImage (`x86_64`) packaging fork o
    newest release using full semver comparison (so stable `0.3.0` sorts after
    `0.3.0-rc.2`).
 2. Compares it with `apps/desktop/package.json`.
-3. Finds the current base tag via `git describe --tags --abbrev=0 --match 'dsh-v*' master`
-   and rebases all fork commits on top of the new upstream tag.
-4. Verifies the rebased tree with `pnpm install --frozen-lockfile`,
-   `pnpm run typecheck`, and `pnpm run test:linux`.
-5. Force-pushes `master`, moves `v<version>` to the new `HEAD`, and starts
-   `.github/workflows/linux-desktop.yml`.
+3. Runs `scripts/sync-upstream.mjs`, which performs a single 3-way merge
+   (`git merge --no-ff --no-commit`) onto the new upstream tag instead of
+   replaying historical fork commits via rebase:
+   - Automatically removes pruned upstream paths (`.github/workflows/*` other
+     than `linux-desktop.yml` and `sync-upstream.yml`, `.github/dependabot.yml`,
+     `.github/issue-management/*`, `.github/preview-sizing/*`,
+     `.github/review-ownership/*`, `.github/stale-pull-requests/*`,
+     `.gitlab-ci.yml`, `README.zh.md`, `CONTRIBUTING.zh.md`, and their
+     `*.i18n.yaml` sidecars), including newly added upstream workflows.
+   - Reconstructs `package.json`, `apps/desktop/package.json`,
+     `scripts/translation-pairing.manifest.json`, and `tsconfig.host.json`
+     deterministically from upstream plus the fork overlays via
+     `scripts/sync-fork-manifests.mjs`.
+   - Keeps fork-owned branding, documentation, icons, and Arch packaging files
+     from the fork on conflict.
+   - Stops loudly (never overwrites with `-X ours` or `-X theirs`) if upstream
+     and fork source/test files have genuine same-line edits, writing the exact
+     conflicting files and copy-paste resolution commands to the job summary.
+4. Verifies the merged tree with `pnpm install --frozen-lockfile`,
+   `pnpm run typecheck`, `pnpm run verify-cordis-config`, `pnpm run test:linux`,
+   and the fork regression tests.
+5. Pushes `master` (fast-forward, no force-push), moves `v<version>` to the new
+   `HEAD`, cleans up any consumed `sync/resolved-<tag>` branch, disables any
+   stray active upstream workflows, and starts `.github/workflows/linux-desktop.yml`.
 
 ### Resolving a blocked sync
 
-If an upstream change conflicts with the fork commits:
+When upstream edits the exact same line as a fork source patch (or a new
+upstream test breaks against fork behavior), the workflow stops and lists only
+the remaining source files in the GitHub Actions job summary:
 
-1. Fetch upstream tags and rebase the fork commits locally onto the new tag
-   `<tag>` (e.g. `dsh-v0.3.0`).
-2. Verify `pnpm run typecheck` and `pnpm run test:linux`.
-3. Push the resolved branch to `sync/resolved-<tag>` and re-run `sync-upstream.yml`
-   (or force-push `master` directly).
+1. Run the same sync script locally (it fetches the tag and auto-resolves all
+   pruned files, manifests, and branding paths):
+   ```sh
+   node scripts/sync-upstream.mjs --fetch --target <tag>
+   ```
+2. Resolve only the listed source conflicts, stage them, and commit:
+   ```sh
+   git add <resolved-files>
+   git commit -m "Merge upstream release <tag> into the Linux fork"
+   ```
+3. Verify `pnpm run typecheck`, `pnpm run verify-cordis-config`, and
+   `pnpm run test:linux`.
+4. Push to `sync/resolved-<tag>` and re-run `sync-upstream.yml` (which verifies
+   and pushes `master`, then deletes `sync/resolved-<tag>`), or push `master`
+   directly.
 
 ### Repository secrets and settings
 
