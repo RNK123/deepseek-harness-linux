@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { zh } from '../src/client/locale.ts'
@@ -22,10 +22,12 @@ describe('Chat Markdown fence layers', () => {
     expect(container.querySelector('.katex')).toBeNull()
   })
 
-  it('math layer typesets the settled fence and drops the inner content', () => {
+  it('math layer typesets the settled fence and drops the inner content', async () => {
     const props = { lang: 'math', code: 'x^2', streaming: false } as MathFenceLayerProps
     const { container } = render(<MathFenceLayer {...props}><p data-testid="inner" /></MathFenceLayer>)
-    expect(container.querySelector('.katex')).not.toBeNull()
+    await waitFor(() => {
+      expect(container.querySelector('.katex')).not.toBeNull()
+    })
     expect(screen.queryByTestId('inner')).toBeNull()
   })
 

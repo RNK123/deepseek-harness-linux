@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   MarkdownDelegateProvider,
   MarkdownText,
@@ -11,6 +11,8 @@ import {
 } from '../src/client/index.ts'
 import { rangeToMarkdown } from '../src/client/markdown/range-to-markdown.ts'
 import { FenceMathBlock } from '../src/client/markdown/FenceBlocks.tsx'
+import { loadHighlighter } from '../src/client/markdown/highlight.ts'
+import { loadKatex } from '../src/client/markdown/katex.tsx'
 import type { MarkdownLabels } from '../src/client/index.ts'
 
 const labels: MarkdownLabels = {
@@ -19,6 +21,10 @@ const labels: MarkdownLabels = {
 }
 
 afterEach(cleanup)
+
+beforeAll(async () => {
+  await Promise.all([loadKatex(), loadHighlighter()])
+})
 
 function findTextNode(root: Node, substring: string): Text {
   const walker = root.ownerDocument!.createTreeWalker(root, NodeFilter.SHOW_TEXT)
