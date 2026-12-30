@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Markdown preview uses one accumulated document across page arrivals and EOF. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { MarkdownBody, type MarkdownBodyProps } from '../src/client/markdown/MarkdownBody.tsx'
 import { en, zh } from '../src/client/markdown/locales.ts'
@@ -81,12 +81,15 @@ describe('MarkdownBody', () => {
     expect(view.container.querySelector('pre')?.textContent).toBe('const answer = 42')
   })
 
-  it('retains the Markdown and highlighted fence elements as pages extend and close a fence', () => {
+  it('retains the Markdown and highlighted fence elements as pages extend and close a fence', async () => {
     const first = '# Notes\n\nIntroduction.\n\n```ts\nconst first = 1'
     const second = 'const second = 2\n```\n\nFollowing paragraph.'
     const view = render(<MarkdownBody {...props(content([first], false))} />)
     const document = view.container.querySelector('[data-document-markdown]')
     const heading = view.getByRole('heading', { name: 'Notes' })
+    await waitFor(() => {
+      expect(view.container.querySelector('pre.shiki .line')?.textContent).toBe('const first = 1')
+    })
     const code = view.container.querySelector('pre.shiki')
     const firstLine = code?.querySelector('.line')
     expect(firstLine?.textContent).toBe('const first = 1')
@@ -105,7 +108,7 @@ describe('MarkdownBody', () => {
     expect(code?.querySelector('.line')).toBe(firstLine)
   })
 
-  it('resolves cross-page references and math when the cumulative text reaches EOF', () => {
+  it('resolves cross-page references and math when the cumulative text reaches EOF', async () => {
     const first = 'Read [the guide][guide].\n\nFirst.\n\nSecond.\n\nThird.\n\nFourth.'
     const second = '\n[guide]: https://example.test/guide\n\nValue $x^2$.'
     const view = render(<MarkdownBody {...props(content([first], false))} />)
@@ -113,7 +116,9 @@ describe('MarkdownBody', () => {
     expect(view.container.querySelector('.katex')).toBeNull()
     view.rerender(<MarkdownBody {...props(content([first, second], true))} />)
     expect(view.container.querySelector('a[href="https://example.test/guide"]')?.textContent).toBe('the guide')
-    expect(view.container.querySelector('.katex')).not.toBeNull()
+    await waitFor(() => {
+      expect(view.container.querySelector('.katex')).not.toBeNull()
+    })
   })
 
   it('updates labels when translations change without replacing the translation function', () => {
@@ -187,7 +192,7 @@ describe('MarkdownBody', () => {
   it('renders empty text and leaves non-text deliveries to their selected implementation', () => {
     const view = render(<MarkdownBody {...props({ kind: 'text', text: '', pages: [], eof: true })} />)
     expect(view.container.querySelector('[data-document-markdown]')?.textContent).toBe('')
-    view.rerender(<MarkdownBody {...props({ kind: 'bytes', data: new TextEncoder().encode('text') })} />)
+    view.rerender(<MarkdownBody {...props({ kind: 'bytes', data: new Blob(['text']) })} />)
     expect(view.container.childElementCount).toBe(0)
   })
 })

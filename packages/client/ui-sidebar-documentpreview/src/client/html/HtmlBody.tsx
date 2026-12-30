@@ -25,7 +25,7 @@ export interface HtmlBodyInjected {
 }
 
 type FrameInput = Pick<HtmlBodyProps, 'resourceAddress' | 'readRelated' | 'addResource' | 'setResources'> & {
-  readonly data: Uint8Array<ArrayBuffer>
+  readonly data: Blob
   readonly signal: AbortSignal
   readonly frameName: string
 }

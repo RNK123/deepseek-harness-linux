@@ -182,11 +182,11 @@ async function main(): Promise<void> {
   const { installDesktopQuitInspection } = await import('./quit-inspection.ts')
   control.quitInspection = installDesktopQuitInspection(ctx)
   const plugins: Promise<unknown>[] = [
-    ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await(),
+    ctx.use(DesktopAuthentication, { readSecret: () => secret }).await(),
   ]
   if (receiverPath !== undefined) {
     ctx.provide('desktopFrameReceiver', { path: receiverPath })
-    plugins.push(import('./shared-texture.ts').then(sharedTexture => ctx.plugin(sharedTexture)))
+    plugins.push(import('./shared-texture.ts').then(sharedTexture => ctx.use(sharedTexture)))
   }
   await Promise.all(plugins)
   const { installPlatformSessionPublisher } = await import('./platform-session.ts')
