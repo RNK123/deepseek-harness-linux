@@ -181,8 +181,8 @@ async function main(): Promise<void> {
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
   const { installDesktopQuitInspection } = await import('./quit-inspection.ts')
   control.quitInspection = installDesktopQuitInspection(ctx)
-  const plugins: Promise<unknown>[] = [
-    ctx.use(DesktopAuthentication, { readSecret: () => secret }).await(),
+  const plugins: PromiseLike<unknown>[] = [
+    ctx.use(DesktopAuthentication, { readSecret: () => secret }),
   ]
   if (receiverPath !== undefined) {
     ctx.provide('desktopFrameReceiver', { path: receiverPath })
