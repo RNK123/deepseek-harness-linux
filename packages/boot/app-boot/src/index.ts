@@ -1371,71 +1371,76 @@ async function inactiveEntries(ctx: Context, importNow = true, signal?: AbortSig
   const slots: Slot[] = []
   const rejectionReasons: unknown[] = []
   let hasPending = false
-  for (const entry of ctx.loader.entries()) {
-    assertNotShuttingDown(signal)
-    try {
-      if (entry.disabled) continue
-    } catch (error) {
-      slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error, phase: 'disabled expression failed' } } })
-      continue
-    }
-    const fiber = entry.fiber
-    // An entry whose import failed has no fiber, or keeps the disposed fiber of its previous activation.
-    if (fiber === undefined || fiber.isDisposed) {
-      if (importNow) {
+  try {
+    for (const entry of ctx.loader.entries()) {
+      assertNotShuttingDown(signal)
+      try {
+        if (entry.disabled) continue
+      } catch (error) {
+        slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error, phase: 'disabled expression failed' } } })
+        continue
+      }
+      const fiber = entry.fiber
+      // An entry whose import failed has no fiber, or keeps the disposed fiber of its previous activation.
+      if (fiber === undefined || fiber.isDisposed) {
+        if (importNow) {
+          hasPending = true
+          slots.push({
+            pending: unlessShuttingDown(() => importFailure(entry), signal).then(failure => ({
+              failure: failure !== undefined
+                ? { ...identify(entry), outcome: { kind: 'failed', error: failure.error, phase: 'failed to import' } }
+                : { ...identify(entry), outcome: { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` } },
+            })),
+          })
+        } else {
+          slots.push({
+            failure: { ...identify(entry), outcome: { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` } },
+          })
+        }
+        continue
+      }
+      if (fiber.isReady) continue
+      const state = fiber.state
+      if (state === FIBER_FAILED) {
         hasPending = true
         slots.push({
-          pending: unlessShuttingDown(() => importFailure(entry), signal).then(failure => ({
-            failure: failure !== undefined
-              ? { ...identify(entry), outcome: { kind: 'failed', error: failure.error, phase: 'failed to import' } }
-              : { ...identify(entry), outcome: { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` } },
-          })),
+          pending: fiber.settle().then((settled) => {
+            /* v8 ignore else -- a fiber read as FAILED has no phase in flight, so it settles FAILED */
+            if ('reason' in settled) {
+              retainAssembledRejection(settled.reason)
+              rejectionReasons.push(settled.reason)
+              return { failure: { ...identify(entry), outcome: { kind: 'failed', error: settled.reason } } }
+            }
+            return {}
+          }),
+        })
+        continue
+      }
+      if (state === FIBER_PENDING) {
+        const missing = Object.keys(fiber.inject).filter(service => fiber.ctx.get(service) === undefined)
+        slots.push({
+          failure: {
+            ...identify(entry),
+            outcome: { kind: 'pending', missing },
+          },
         })
       } else {
-        slots.push({
-          failure: { ...identify(entry), outcome: { kind: 'failed', error: fiber === undefined ? 'failed to import' : `fiber state ${String(fiber.state)}` } },
-        })
+        slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error: `fiber state ${String(state)}` } } })
       }
-      continue
     }
-    if (fiber.isReady) continue
-    const state = fiber.state
-    if (state === FIBER_FAILED) {
-      hasPending = true
-      slots.push({
-        pending: unlessShuttingDown(() => fiber.settle(), signal).then((settled) => {
-          /* v8 ignore else -- a fiber read as FAILED has no phase in flight, so it settles FAILED */
-          if ('reason' in settled) {
-            rejectionReasons.push(settled.reason)
-            return { failure: { ...identify(entry), outcome: { kind: 'failed', error: settled.reason } } }
-          }
-          return {}
-        }),
-      })
-      continue
+    const resolved = hasPending
+      ? await unlessShuttingDown(() => Promise.all(slots.map(slot => slot.pending ?? Promise.resolve(slot))), signal)
+      : slots
+    const failures: InactiveEntry[] = []
+    for (const item of resolved) {
+      if (item.failure !== undefined) failures.push(item.failure)
     }
-    if (state === FIBER_PENDING) {
-      const missing = Object.keys(fiber.inject).filter(service => fiber.ctx.get(service) === undefined)
-      slots.push({
-        failure: {
-          ...identify(entry),
-          outcome: { kind: 'pending', missing },
-        },
-      })
-    } else {
-      slots.push({ failure: { ...identify(entry), outcome: { kind: 'failed', error: `fiber state ${String(state)}` } } })
-    }
+    failures.push(...rejectedOptions(ctx))
+    if (rejectionReasons.length > 0) await unlessShuttingDown(() => observeLoaderRejectionCheckpoint(rejectionReasons), signal)
+    return failures
+  } finally {
+    for (const reason of rejectionReasons) releaseAssembledRejection(reason)
   }
-  const resolved = hasPending
-    ? await unlessShuttingDown(() => Promise.all(slots.map(slot => slot.pending ?? Promise.resolve(slot))), signal)
-    : slots
-  const failures: InactiveEntry[] = []
-  for (const item of resolved) {
-    if (item.failure !== undefined) failures.push(item.failure)
-  }
-  failures.push(...rejectedOptions(ctx))
-  if (rejectionReasons.length > 0) await unlessShuttingDown(() => observeLoaderRejectionCheckpoint(rejectionReasons), signal)
-  return failures
 }
 
 /** Render one failed plugin's original error and activation phase. */
